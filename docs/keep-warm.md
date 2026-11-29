@@ -35,7 +35,12 @@ sleep, so most visits still hit a cold start.
    unscheduled the ping when the database ran out of memory that day
    ([database-outage.md](database-outage.md)). The file still creates
    `pg_cron` and `pg_net`, and keeps the ping as a commented block for a
-   project that runs neither push job.
+   project that runs neither push job. With `PUSH_TICKS_IN_PROCESS` on and the
+   two push jobs paused, the API runs those ticks itself and nothing inside
+   Supabase calls it any more except the hourly re-sync and the 6-hourly
+   ingest, so the UptimeRobot monitor on `/api/health/db` (every 5 minutes)
+   becomes what keeps it awake
+   ([push-notifications.md](push-notifications.md#running-the-ticks-in-the-api-process)).
 2. **GitHub workflow - backstop.** The schedule is now `2-59/5 * * * *`:
    every 5 minutes, offset from the top of the hour because GitHub documents
    that on-the-hour jobs are the first to be delayed. It only runs from `main`
