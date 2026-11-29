@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs'
 // Issue #528 - the Privacy page promises raw usage analytics are kept at most
 // 12 months, and nothing deleted them: docs/analytics.md asked the owner to run
 // the DELETE by hand. db/supabase-retention.sql schedules the deletes; these
-// tests pin each job to its table and window, and the analytics window to the
-// one the Privacy page states.
+// tests pin each job to its table and window, and the analytics and report
+// windows to the ones the Privacy page states.
 
 const ROOT = new URL('../', import.meta.url)
 const read = (path) => readFileSync(new URL(path, ROOT), 'utf8')
@@ -28,6 +28,8 @@ test('schedules one job per table, each deleting only rows past its window', () 
       'boilerindy-retention-campus-alert-messages',
       'boilerindy-retention-campus-alert-incidents',
       'boilerindy-retention-live-activities',
+      'boilerindy-retention-content-reports',
+      'boilerindy-retention-marketplace-reports',
       'boilerindy-retention-cron-history',
     ],
   )
@@ -45,6 +47,11 @@ test('schedules one job per table, each deleting only rows past its window', () 
       "DELETE FROM campus_alert_incidents i WHERE i.opened_at < NOW() - INTERVAL '12 months' AND NOT EXISTS (SELECT 1 FROM campus_alert_messages m WHERE m.incident_id = i.id)",
       // Track this bus (issue #550): a day past each activity's 30 minutes.
       "DELETE FROM live_activities WHERE ends_at < NOW() - INTERVAL '1 day'",
+      // Reports (issue #192): a closed report goes 12 months after an admin
+      // closed it, an open one never; the counter behind a listing's automatic
+      // hide goes at 12 months too.
+      "DELETE FROM content_reports WHERE status IN ('resolved', 'dismissed') AND COALESCE(resolved_at, created_at) < NOW() - INTERVAL '12 months'",
+      "DELETE FROM marketplace_reports WHERE created_at < NOW() - INTERVAL '12 months'",
       "DELETE FROM cron.job_run_details WHERE start_time < NOW() - INTERVAL '7 days'",
     ],
   )
@@ -57,4 +64,29 @@ test('the analytics window is the one the Privacy page promises, and runs daily'
   assert.match(analytics.command, /INTERVAL '12 months'/)
   // Daily, so no event outlives the promise by more than a day.
   assert.equal(analytics.schedule, '0 4 * * *')
+})
+
+test('the report window is the one the Privacy page promises: a closed report goes 12 months after it was closed, an open one never', () => {
+  // The page wraps its text across lines, so compare it with the whitespace folded.
+  const policy = read('boilerindy-react/src/pages/Privacy.tsx').replace(/\s+/g, ' ')
+  assert.match(
+    policy,
+    /A report stays in the queue until an administrator marks it resolved or dismissed, and is deleted 12 months after that/,
+  )
+
+  const queue = jobs.find((j) => j.name === 'boilerindy-retention-content-reports')
+  assert.ok(queue, 'no content_reports retention job')
+  // Only the two closed states, counted from when an admin closed the report.
+  assert.match(queue.command, /status IN \('resolved', 'dismissed'\)/)
+  assert.doesNotMatch(queue.command, /'open'/)
+  assert.match(queue.command, /COALESCE\(resolved_at, created_at\) < NOW\(\) - INTERVAL '12 months'/)
+  // Daily, so no report outlives the promise by more than a day.
+  assert.equal(queue.schedule, '50 4 * * *')
+
+  // The counter behind a listing's automatic hide holds the same reporter and
+  // note, so it is held to the same year.
+  const counter = jobs.find((j) => j.name === 'boilerindy-retention-marketplace-reports')
+  assert.ok(counter, 'no marketplace_reports retention job')
+  assert.match(counter.command, /created_at < NOW\(\) - INTERVAL '12 months'/)
+  assert.equal(counter.schedule, '55 4 * * *')
 })

@@ -33,7 +33,8 @@ server, with the service-role key, reads or writes them.
   report outlives a purged target. `reason` is one of the reasons below,
   `details` free text up to 500 characters, `status` one of `open`, `resolved`,
   `dismissed`, and `resolved_at` and `resolved_by` record who closed it and
-  when.
+  when. A closed report is deleted 12 months after that, an open one never
+  (see [What the Privacy page says](#what-the-privacy-page-says)).
 - `blocked_users`: one row per block (`blocker_id`, `blocked_id`,
   `created_at`), primary key on the pair and no self-block. The server applies
   each row in both directions (see [Blocking users](#blocking-users)).
@@ -109,7 +110,11 @@ which writes both tables:
   automatic hide: at three distinct reporters the listing is hidden until an
   admin un-hides it or takes it down from Deleted content, "Hidden listings"
   (#204). A second report by the same student is a duplicate and is not
-  counted.
+  counted. A row older than 12 months is deleted (see [What the Privacy page
+  says](#what-the-privacy-page-says)), so the three reporters have to fall
+  within a year; a listing that was already hidden stays hidden, and the
+  "Hidden after N reports" count the seller and the admin see falls with the
+  rows.
 - `content_reports` (`target_type` `marketplace`), which puts the report in
   the queue. A duplicate queue row is ignored (an un-hide clears
   `marketplace_reports`, not the queue), and so is a missing table before
@@ -300,8 +305,9 @@ still counts replies from blocked users, whose text the thread leaves out.
 The "Reports and blocking" section of the Privacy policy
 (`boilerindy-react/src/pages/Privacy.tsx`, pinned by `Privacy.test.tsx`) makes
 promises that only this code can keep, so change them together. The ones that
-live in the schema, the retention jobs and the routes are pinned by
-`test/reportsPrivacy.test.mjs`, which fails when one stops being true:
+live in the schema and the routes are pinned by `test/reportsPrivacy.test.mjs`,
+and the retention window by `test/retentionJobs.test.mjs`; each fails when one
+stops being true:
 
 - **What a report stores.** The target type and id, the reason, the note (up to
   500 characters), the time and the reporter's account, in `content_reports`; a
@@ -313,20 +319,26 @@ live in the schema, the retention jobs and the routes are pinned by
   nothing else. No route a student can call returns who filed a report: the
   owner of a hidden listing is shown a count (`reportCount`), not reasons,
   notes or reporters.
-- **How long a report is kept.** Resolving or dismissing a report keeps it, and
-  nothing in `src/` or `db/supabase-retention.sql` deletes reports, so the
-  policy says they are not deleted on a schedule. A report goes with the
-  account that filed it (`reporter_id` is `ON DELETE CASCADE` on both tables)
-  and outlives the content it was about (`target_id` has no foreign key).
+- **How long a report is kept.** An open report stays until an admin resolves
+  or dismisses it, and a closed one is deleted 12 months later by the
+  `boilerindy-retention-content-reports` job in `db/supabase-retention.sql`
+  (README "Database setup" step 51, daily; it counts from `resolved_at` and
+  never touches an open report). The counter behind a listing's automatic hide
+  goes at 12 months too (`boilerindy-retention-marketplace-reports`), since it
+  holds the same reporter and note. No server code deletes a report. A report
+  also goes with the account that filed it (`reporter_id` is `ON DELETE
+  CASCADE` on both tables) and outlives the content it was about (`target_id`
+  has no foreign key).
 - **Blocks.** A block goes when its owner unblocks (`DELETE
   /api/me/blocks/:userId`) and when either account is deleted (both columns of
   `blocked_users` cascade). Nothing tells the blocked student.
 
-To limit how long reports are kept, add a job to `db/supabase-retention.sql`
-(README "Database setup" step 51) and to the list in
-`test/retentionJobs.test.mjs`, change the "we do not delete reports on a
-schedule" sentence and its check in `test/reportsPrivacy.test.mjs`, and update
-the page's "Last updated" date.
+To change how long reports are kept, change the interval in both jobs, the
+"12 months" in the policy sentence and its pin in `test/retentionJobs.test.mjs`,
+the word in the retention bullet above, and the page's "Last updated" date.
+Re-run `db/supabase-retention.sql` in the SQL Editor afterwards: the jobs are
+not applied by a deploy, and a job that is not scheduled deletes nothing, so
+the policy would promise a deletion that never happens.
 
 ## What a client needs to call
 

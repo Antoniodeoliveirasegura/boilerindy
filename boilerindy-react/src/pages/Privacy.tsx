@@ -83,13 +83,13 @@ you picked, your note if you wrote one (up to 500 characters), the time, and the
 filed the report. Only BoilerIndy administrators can read reports. They see each one in an admin
 queue, with the name on the account that filed it, and each new report also sends an email to our
 abuse inbox that holds only the kind of content, the reason and your note, never who filed it or
-who wrote the content. We never tell the person you reported who filed the report. When an
-administrator marks a report resolved or dismissed it is not deleted, so we can see how often
-something was reported, and we do not delete reports on a schedule. A report is deleted with the
-account that filed it, and removing the content it was about does not delete it. If you block a
-student, we store the block with your account so the two of you stop seeing each other's posts
-and matches. We do not tell them, and the block is deleted when you unblock them or when either
-account is deleted.`,
+who wrote the content. We never tell the person you reported who filed the report. A report stays
+in the queue until an administrator marks it resolved or dismissed, and is deleted 12 months after
+that, so we can see how often something was reported. It is also deleted with the account that
+filed it, and removing the content it was about does not delete it. If you block a student, we
+store the block with your account so the two of you stop seeing each other's posts and matches. We
+do not tell them, and the block is deleted when you unblock them or when either account is
+deleted.`,
   },
   {
     title: 'AI assistant',

@@ -4,11 +4,12 @@ import { readdirSync, readFileSync } from 'node:fs'
 
 // The Privacy page's "Reports and blocking" section promises things only the
 // database and the routes can keep: a report is deleted with the account that
-// filed it and is not deleted on a schedule, nothing a student can call returns
-// who filed one, and a block goes when either account does. These tests pin each
-// promise to the code, the way test/retentionJobs.test.mjs pins the analytics
-// window, so a change to the code has to change the policy with it (see
-// docs/moderation.md, "What the Privacy page says").
+// filed it, nothing a student can call returns who filed one, and a block goes
+// when either account does. (The 12 month window for a closed report is pinned
+// to its job in test/retentionJobs.test.mjs.) These tests pin each promise to
+// the code, the way that file pins the analytics window, so a change to the code
+// has to change the policy with it (see docs/moderation.md, "What the Privacy
+// page says").
 
 const ROOT = new URL('../', import.meta.url)
 const read = (path) => readFileSync(new URL(path, ROOT), 'utf8')
@@ -43,7 +44,7 @@ test('a report is deleted with the account that filed it, and outlives what it w
   assert.match(listing, /reporter_id UUID NOT NULL REFERENCES users\(id\) ON DELETE CASCADE/)
   assert.match(
     policy,
-    /A report is deleted with the account that filed it, and removing the content it was about does not delete it\./,
+    /It is also deleted with the account that filed it, and removing the content it was about does not delete it\./,
   )
 })
 
@@ -55,12 +56,12 @@ test('a block is deleted with either account, and by unblocking', () => {
   assert.match(policy, /the block is deleted when you unblock them or when either account is deleted\./)
 })
 
-test('nothing deletes a report on a schedule, as the policy says', () => {
-  assert.match(policy, /we do not delete reports on a schedule/)
-  // No retention job names a report table or the block list.
-  assert.doesNotMatch(read('db/supabase-retention.sql'), /content_reports|marketplace_reports|blocked_users/)
-  // Nor does any server code: reports are inserted, read by the admin queue and
-  // closed with a status, never deleted.
+test('no server code deletes a report, so the retention job is the only delete', () => {
+  // Reports are inserted, read by the admin queue and closed with a status. A
+  // closed one is deleted by the job in db/supabase-retention.sql, which
+  // test/retentionJobs.test.mjs pins to the window the policy states; no job
+  // prunes the block list, so a block goes only as the policy says.
+  assert.doesNotMatch(read('db/supabase-retention.sql'), /blocked_users/)
   const files = ['server.mjs', ...sourceFiles('src/'), ...sourceFiles('scripts/')]
   for (const file of files) {
     assert.doesNotMatch(read(file), /from\('content_reports'\)[^;]{0,200}\.delete\(/, `${file} deletes from content_reports`)

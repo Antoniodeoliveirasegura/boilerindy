@@ -21,6 +21,11 @@
 --                                         a day after their 30 minutes end
 --                                         (issue #550; the table is README step
 --                                         58, so re-run this file after it)
+--   boilerindy-retention-content-reports  daily, a closed content_reports row 12
+--                                         months after an admin closed it, never an
+--                                         open one (the table is README step 38)
+--   boilerindy-retention-marketplace-reports  daily, marketplace_reports older than
+--                                         12 months (the table is README step 13)
 --
 -- One more keeps pg_cron's own run log in check. Every run of every job adds a
 -- row to cron.job_run_details and pg_cron never removes them; the push-reminder
@@ -32,7 +37,7 @@
 --
 -- Plain SQL: no HTTP call, no secret, nothing for the server to do. Needs the
 -- pg_cron extension from db/supabase-keep-warm.sql (README step 29) and the
--- tables from steps 4, 11, 30, 55, 56 and 58. Creates no tables.
+-- tables from steps 4, 11, 13, 30, 38, 55, 56 and 58. Creates no tables.
 --
 -- Paste the whole file into the Supabase SQL Editor once. Safe to run more
 -- than once: cron.schedule() with an existing job name updates that job in
@@ -46,7 +51,7 @@
 --     from cron.job_run_details d join cron.job j using (jobid)
 --     where j.jobname like 'boilerindy-retention-%'
 --     order by d.start_time desc limit 10;
--- Expect eight active jobs and "succeeded" runs; return_message says how many
+-- Expect ten active jobs and "succeeded" runs; return_message says how many
 -- rows each DELETE removed ("DELETE 0" on a quiet day).
 --
 -- Remove one (the others keep running):
@@ -100,6 +105,28 @@ select cron.schedule(
   'boilerindy-retention-live-activities',
   '40 4 * * *', -- 04:40 UTC every day
   $$DELETE FROM live_activities WHERE ends_at < NOW() - INTERVAL '1 day'$$
+);
+
+-- Reports (README step 38, issue #192). The Privacy page's "Reports and
+-- blocking" section says a report stays until an admin marks it resolved or
+-- dismissed, and is deleted 12 months after that. An open report is never
+-- touched. The admin route sets resolved_at when it closes one; COALESCE only
+-- covers a closed row that lacks it.
+select cron.schedule(
+  'boilerindy-retention-content-reports',
+  '50 4 * * *', -- 04:50 UTC every day
+  $$DELETE FROM content_reports WHERE status IN ('resolved', 'dismissed')
+      AND COALESCE(resolved_at, created_at) < NOW() - INTERVAL '12 months'$$
+);
+
+-- The counter behind a listing's automatic hide (README step 13) holds the same
+-- reporter and note, so it goes at 12 months too: a listing is hidden by three
+-- reporters within a year. A listing that was hidden stays hidden, and an admin
+-- un-hide still clears what is left of its count.
+select cron.schedule(
+  'boilerindy-retention-marketplace-reports',
+  '55 4 * * *', -- 04:55 UTC every day
+  $$DELETE FROM marketplace_reports WHERE created_at < NOW() - INTERVAL '12 months'$$
 );
 
 -- Seven days is enough to debug a failing job with the Verify queries above

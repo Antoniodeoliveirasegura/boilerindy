@@ -274,14 +274,14 @@ describe('Privacy reports and blocking', () => {
     expect(text('Reports and blocking')).toContain('We never tell the person you reported who filed the report.')
   })
 
-  test('says a closed report is kept, how long, and what deletes it, and when a block goes', () => {
+  test('says how long a report is kept and what else deletes it, and when a block goes', () => {
     renderAt('/privacy')
     const reports = text('Reports and blocking')
     expect(reports).toContain(
-      'When an administrator marks a report resolved or dismissed it is not deleted, so we can see how often something was reported, and we do not delete reports on a schedule.',
+      'A report stays in the queue until an administrator marks it resolved or dismissed, and is deleted 12 months after that, so we can see how often something was reported.',
     )
     expect(reports).toContain(
-      'A report is deleted with the account that filed it, and removing the content it was about does not delete it.',
+      'It is also deleted with the account that filed it, and removing the content it was about does not delete it.',
     )
     expect(reports).toContain(
       "If you block a student, we store the block with your account so the two of you stop seeing each other's posts and matches. We do not tell them, and the block is deleted when you unblock them or when either account is deleted.",
