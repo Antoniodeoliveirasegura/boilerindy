@@ -40,8 +40,9 @@ const MARKETPLACE_PAGE_SIZE = 24
  * @param {Function} deps.boardWriteRateLimit       the community write limiter (create, edit, report)
  * @param {Function} deps.userWriteRateLimit        the shared per-user write limiter (delete)
  * @param {boolean}  [deps.photoReview]             MARKETPLACE_PHOTO_REVIEW: new photos wait for an admin (off by default)
+ * @param {{ notify: Function }} [deps.reportAlerts] createReportAlerts(...) from server.mjs: a new listing report emails the abuse inbox, as POST /api/reports does; none sends nothing
  */
-export function createMarketplaceRouter({ supabase, requireAuth, isUserAdmin, marketplacePhotos, marketplacePhotoRateLimit, marketplaceReadRateLimit, boardWriteRateLimit, userWriteRateLimit, photoReview = false }) {
+export function createMarketplaceRouter({ supabase, requireAuth, isUserAdmin, marketplacePhotos, marketplacePhotoRateLimit, marketplaceReadRateLimit, boardWriteRateLimit, userWriteRateLimit, photoReview = false, reportAlerts = null }) {
   const router = express.Router()
 
   router.post('/api/marketplace/photos/authorize', requireAuth, marketplacePhotoRateLimit,
@@ -225,7 +226,8 @@ export function createMarketplaceRouter({ supabase, requireAuth, isUserAdmin, ma
   // against a soft-deleted or unknown id reached the foreign key and came back
   // as a 500, and nothing stopped a seller reporting their own listing.
   // recordListingReport also files the report in the admin queue (#192), the
-  // same write POST /api/reports makes for a listing.
+  // same write POST /api/reports makes for a listing, so a new report here
+  // raises the same alert email, after the answer (src/reportAlerts.mjs).
   router.post('/api/marketplace/:id/report', boardWriteRateLimit, requireIdParam('id'), requireAuth, async (req, res) => {
     const userId = req.currentUser.id
     const listingId = req.params.id
@@ -254,6 +256,7 @@ export function createMarketplaceRouter({ supabase, requireAuth, isUserAdmin, ma
       })
       if (duplicate) return res.json({ ok: true, duplicate: true })
       res.json({ ok: true })
+      reportAlerts?.notify({ targetType: 'marketplace', reason: parsed.reason, details: parsed.details })
     } catch (e) {
       return respondMarketplaceDbError(res, e)
     }
