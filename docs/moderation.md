@@ -6,7 +6,9 @@ found item, a guide recommendation, a study group, a marketplace listing, or
 another user. Every report lands in one admin queue at `/admin/reports`, where
 an admin opens the content, takes it down if it breaks the rules, and resolves
 or dismisses the report. The Terms promise human moderation; the working
-expectation is that every open report is looked at within 24 hours. Anything
+expectation is that every open report is looked at within 24 hours, and each
+new report emails the abuse inbox so that does not rest on someone remembering
+to open the queue (see [New report alerts](#new-report-alerts)). Anything
 urgent, or anything the app cannot express, goes to `abuse@boilerindy.app`
 (the Support page, `/support`, says so).
 
@@ -90,6 +92,10 @@ The one report route for every surface. Signed in; limited by `report`
 No answer names the author of anything, so reporting an anonymous board post
 reveals nothing about who wrote it.
 
+A new report (never a duplicate) also raises the alert email described under
+[New report alerts](#new-report-alerts), after the answer has gone out. The email
+never changes the answer.
+
 ## Marketplace listings
 
 A listing has its own report route from before #192, `POST
@@ -165,6 +171,65 @@ details, who reported it and how long ago; one older than a day is marked.
   needed nothing. Taking content down does not close its report.
 
 There is no admin block: an admin's tools are the takedown and the queue.
+
+## New report alerts
+
+Each new report emails `abuse@boilerindy.app`, the address the Support page and
+the Terms publish for reports, so the 24 hour look at `/admin/reports` does not
+depend on someone remembering to open it. It is the timely response App Store
+Guideline 1.2 asks of an app with user generated content. The code is
+`src/reportAlerts.mjs`; the message is `contentReportAlertEmail` in
+`src/email.mjs`.
+
+**When.** After `POST /api/reports`, or the marketplace's own `POST
+/api/marketplace/:id/report`, has saved a report and answered. A duplicate
+(`{ "ok": true, "duplicate": true }`), a refusal, a missing target and a failed
+save send nothing.
+
+**What the message holds.** The target type as the queue names it (Board post,
+User, and so on), the reason, the reporter's note folded to one line and cut to
+200 characters, and a button to `/admin/reports` on `CLIENT_APP_URL`. Nothing
+else: not the reporter's name, email or id, not the author, not the content. A
+forwarded copy shows nothing the queue would not show an admin. The note is
+escaped, so it cannot put markup or links in the inbox.
+
+**Best effort.** The route answers first and never waits for the email. When
+the send fails, it is logged as `[report-alert] could not send the new-report
+email: ...` (a `console.error`, which Sentry picks up). When Resend is not
+configured, `sendEmail` logs its usual `[email] ... skipping email` warning
+instead. A hung request or a thrown error is the same. In every case the report
+stays saved and the answer is unchanged. A failed send is not retried: the
+queue still lists the report, and the next alert says how many arrived.
+
+**Volume.** Resend's free plan allows 100 emails a UTC day, and the sign-in
+codes share that quota (`login-code-mail` in [RATE_LIMITS.md](RATE_LIMITS.md)
+caps them per account for the same reason), so a flood of reports must not
+become a flood of mail. The alerts are spaced out in process:
+
+- The first report after a quiet spell is mailed at once.
+- Reports that arrive during the next 5 minutes wait, and go out together as
+  one follow-up with the count, listing the first five.
+- While reports keep arriving, the gap before the next message doubles: 5, 10,
+  20, 40, then 60 minutes at most. A gap that ends with nothing waiting resets
+  the next one to 5 minutes.
+- A failed or skipped send still uses up its gap, so a failing provider is not
+  hit by every report.
+
+A report every minute for a whole day therefore sends 27 emails (at minutes 0,
+5, 15, 35, 75, then hourly) and still announces every report, where a flat 5
+minute gap would send 288. The limits on reports themselves (`report`, 20 an
+hour per student; `board-write` for the marketplace route) are separate. The
+state is in memory, per API instance: a restart starts afresh, and a follow-up
+still waiting for its gap to end is lost with the process, while the report is
+not.
+
+**Setting it up.** Nothing to add on Render. The alerts use the
+`RESEND_API_KEY` and `RESEND_FROM` that the sign-in codes already need, are sent
+from `RESEND_FROM` with replies going to `MAIL_REPLY_TO`, and link through
+`CLIENT_APP_URL`. The inbox is fixed in code (`REPORT_ALERT_INBOX`), so
+`abuse@boilerindy.app` has to stay a live Cloudflare email route. There is no
+switch; the cap above is the limit, and Cloudflare's routing or a mail filter
+is the way to redirect or mute it.
 
 ## Blocking users
 

@@ -59,7 +59,7 @@ function fakePhotos() {
   }
 }
 
-async function withApp({ user = STUDENT, handlers = {}, photoReview } = {}, run) {
+async function withApp({ user = STUDENT, handlers = {}, photoReview, reportAlerts } = {}, run) {
   const supabase = fakeSupabase({
     marketplace_listings: () => ({ data: [], error: null }),
     marketplace_reports: () => ({ data: [], error: null }),
@@ -95,6 +95,8 @@ async function withApp({ user = STUDENT, handlers = {}, photoReview } = {}, run)
       userWriteRateLimit: limiter('userWriteRateLimit'),
       // Left out unless a test sets it, as server.mjs leaves the switch off by default (#504).
       ...(photoReview === undefined ? {} : { photoReview }),
+      // Left out unless a test sets it, as the router's own default is no alerts (#192).
+      ...(reportAlerts ? { reportAlerts } : {}),
     }),
   )
   const server = app.listen(0)
@@ -440,6 +442,29 @@ test('report: a duplicate answers without recounting, and the third distinct rep
     const hide = supabase.queriesOf('marketplace_listings').find((q) => operation(q.chain) === 'update')
     assert.ok(hasCall(hide.chain, 'update', { hidden: true }))
     assert.ok(hasCall(hide.chain, 'eq', 'id', LISTING))
+  })
+})
+
+test('report: a new report alerts the abuse inbox once, a duplicate or a refusal does not (src/reportAlerts.mjs)', async () => {
+  let duplicate = false
+  let listing = listingRow({ user_id: SELLER })
+  const alerted = []
+  const handlers = {
+    marketplace_listings: (chain) => (operation(chain) === 'update' ? { data: null, error: null } : { data: listing, error: null }),
+    marketplace_reports: (chain) =>
+      operation(chain) === 'insert' ? { data: null, error: duplicate ? { code: '23505', message: 'duplicate key value' } : null } : { count: 1, error: null },
+  }
+  await withApp({ handlers, reportAlerts: { notify: (report) => alerted.push(report) } }, async ({ call }) => {
+    assert.deepEqual((await call('POST', `/api/marketplace/${LISTING}/report`, { reason: 'other: never shipped' })).body, { ok: true })
+    assert.deepEqual(alerted, [{ targetType: 'marketplace', reason: 'other', details: 'never shipped' }], 'the reason and details as the queue shows them')
+
+    duplicate = true
+    assert.deepEqual((await call('POST', `/api/marketplace/${LISTING}/report`, { reason: 'spam' })).body, { ok: true, duplicate: true })
+    duplicate = false
+    assert.equal((await call('POST', `/api/marketplace/${LISTING}/report`, {})).status, 400, 'no reason')
+    listing = null
+    assert.equal((await call('POST', `/api/marketplace/${LISTING}/report`, { reason: 'spam' })).status, 404, 'no such listing')
+    assert.equal(alerted.length, 1)
   })
 })
 
