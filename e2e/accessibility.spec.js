@@ -43,6 +43,32 @@ test.describe('Accessibility (axe)', () => {
     expect(await blockingViolations(page)).toEqual([])
   })
 
+  // Issue #527: the Live shuttles card's location button and its status line,
+  // before the press and after a denial. The test above seeds no buses, so its
+  // card shows neither.
+  test('the Live shuttles location button has no serious or critical violations', async ({ page, mockApi }) => {
+    await page.addInitScript(() => {
+      Geolocation.prototype.getCurrentPosition = function (_success, error) {
+        error?.({ code: 1, message: 'User denied Geolocation' })
+      }
+    })
+    mockApi.login()
+    mockApi.seedTransit({
+      routes: [{ RouteID: 31, Description: 'Route 1 - Crimson', MapLineColor: '#990000' }],
+      stops: [{ RouteID: 31, RouteStopID: 1001, Latitude: 39.7742, Longitude: -86.1761, Description: 'Campus Center' }],
+      vehicles: [{ VehicleID: 501, RouteID: 31, Latitude: 39.7745, Longitude: -86.1756, GroundSpeed: 12, Name: '501' }],
+    })
+    await page.goto('/dashboard')
+    const card = '[data-widget-id="live-shuttles"]'
+    const button = page.locator(card).getByRole('button', { name: 'Use my location' })
+    await expect(button).toBeVisible()
+    expect(await blockingViolations(page, card)).toEqual([])
+
+    await button.click()
+    await expect(page.locator(card).getByRole('button', { name: 'Try again' })).toBeVisible()
+    expect(await blockingViolations(page, card)).toEqual([])
+  })
+
   // The dialog alone: the page under it is not in the list above yet.
   test('the QR code dialog has no serious or critical violations', async ({ page, mockApi }) => {
     mockApi.logout()

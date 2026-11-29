@@ -40,6 +40,7 @@ import DashboardWidget from '../components/dashboard/DashboardWidget'
 import AddWidgetPicker from '../components/dashboard/AddWidgetPicker'
 import SponsoredWidget from '../components/dashboard/SponsoredWidget'
 import CampusNewsWidget from '../components/dashboard/CampusNewsWidget'
+import LocationButton from '../components/dashboard/LocationButton'
 import ConfirmDialog from '../components/ConfirmDialog'
 import FlapDigit from '../components/FlapDigit'
 import { useUserLocation } from '../hooks/useUserLocation'
@@ -660,10 +661,11 @@ export default function Home() {
     () => (vehiclesQuery.dataUpdatedAt ? new Date(newestReportAt(vehiclesQuery.data, vehiclesQuery.dataUpdatedAt)) : null),
     [vehiclesQuery.data, vehiclesQuery.dataUpdatedAt],
   )
-  // Cached, prompt-frugal location: paints the last known position instantly and
-  // asks for permission at most once (see useUserLocation) instead of nagging on
-  // every login. { lat, lon }
-  const userLocation = useUserLocation({ autoPrompt: true })
+  // The student's location, for the shuttle times to their stop (issue #527):
+  // the last known position paints at once and a location already allowed
+  // refreshes silently, but the browser asks only when the student presses the
+  // Live shuttles card's button, never on load. { lat, lon }
+  const { location: userLocation, status: locationStatus, request: requestLocation } = useUserLocation()
 
   // Dining snapshot from the shared entry the Dining page uses too (#251).
   const diningQuery = useDining()
@@ -1748,6 +1750,10 @@ export default function Home() {
               ))}
             </ul>
           )}
+          {/* Times to the student's stop need their location, and this button
+              is the only thing that asks for it (issue #527). It shows only
+              while buses are listed: with none, there is nothing to time. */}
+          {transitDashboardRows.length > 0 && <LocationButton status={locationStatus} onRequest={requestLocation} />}
           {!transitLoading && transitVehicles.length > transitDashboardRows.length ? (
             <p className="text-[12.5px] text-[var(--color-txt-2)] pt-3">
               +{transitVehicles.length - transitDashboardRows.length} more on{' '}
