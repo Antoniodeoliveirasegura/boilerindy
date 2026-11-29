@@ -239,6 +239,56 @@ describe('Privacy report alerts (Resend)', () => {
   })
 })
 
+// Reports and blocking (docs/moderation.md, "What the Privacy page says") - the
+// policy says what a report and a block store, who reads a report, and how long
+// each is kept. The database facts it states are pinned by
+// test/reportsPrivacy.test.mjs.
+describe('Privacy reports and blocking', () => {
+  const text = (heading: string) => {
+    const section = screen.getByRole('heading', { name: heading }).closest('section') as HTMLElement
+    return (section.textContent || '').replace(/\s+/g, ' ')
+  }
+
+  test('sits after Things you post, and How long we keep data points to it', () => {
+    renderAt('/privacy')
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+    expect(headings.indexOf('Reports and blocking')).toBe(headings.indexOf('Things you post') + 1)
+    expect(text('How long we keep data')).toContain('How long we keep reports and blocks is described under Reports and blocking.')
+  })
+
+  test('says what a report stores and that only administrators read it', () => {
+    renderAt('/privacy')
+    const reports = text('Reports and blocking')
+    expect(reports).toContain(
+      'we store what you reported, the reason you picked, your note if you wrote one (up to 500 characters), the time, and the account that filed the report.',
+    )
+    expect(reports).toContain('Only BoilerIndy administrators can read reports.')
+    expect(reports).toContain('with the name on the account that filed it')
+    expect(reports).toContain(
+      'sends an email to our abuse inbox that holds only the kind of content, the reason and your note, never who filed it or who wrote the content.',
+    )
+  })
+
+  test('says the person reported is never told who filed the report', () => {
+    renderAt('/privacy')
+    expect(text('Reports and blocking')).toContain('We never tell the person you reported who filed the report.')
+  })
+
+  test('says a closed report is kept, how long, and what deletes it, and when a block goes', () => {
+    renderAt('/privacy')
+    const reports = text('Reports and blocking')
+    expect(reports).toContain(
+      'When an administrator marks a report resolved or dismissed it is not deleted, so we can see how often something was reported, and we do not delete reports on a schedule.',
+    )
+    expect(reports).toContain(
+      'A report is deleted with the account that filed it, and removing the content it was about does not delete it.',
+    )
+    expect(reports).toContain(
+      "If you block a student, we store the block with your account so the two of you stop seeing each other's posts and matches. We do not tell them, and the block is deleted when you unblock them or when either account is deleted.",
+    )
+  })
+})
+
 // boilerindy-app PR #170 - the app sends Expo's EAS Observe its launch and
 // screen timings, device state and crash reports, so the policy says what goes,
 // that the account never does, that the analytics switch does not stop it, and

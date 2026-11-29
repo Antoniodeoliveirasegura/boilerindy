@@ -15,6 +15,10 @@ import SkipLink from '../components/SkipLink'
 // the cookies and device storage, retention, security, children, your choices
 // and changes: the parts Apple's guideline 5.1.1(i) and Play's Data safety
 // review look for.
+// "Reports and blocking" (issue #192) says what a report and a block store, who
+// reads a report and how long each is kept. The database facts it states are
+// pinned by test/reportsPrivacy.test.mjs and listed in docs/moderation.md
+// ("What the Privacy page says"), so change them together.
 
 // Reading column type: Jakarta section heads over 15px/1.6 prose.
 const SECTION_TITLE = 'text-[18px] leading-[1.3] text-[var(--color-txt-0)]'
@@ -71,6 +75,21 @@ signed-in users so buyers can reach you, so only share what you're comfortable m
 campus. Photos you add to a
 marketplace listing are reviewed by an admin before other students see them. Listing photos are
 stored at a direct link, so anyone who is given a photo's link can open it.`,
+  },
+  {
+    title: 'Reports and blocking',
+    body: `When you report a student or something they posted, we store what you reported, the reason
+you picked, your note if you wrote one (up to 500 characters), the time, and the account that
+filed the report. Only BoilerIndy administrators can read reports. They see each one in an admin
+queue, with the name on the account that filed it, and each new report also sends an email to our
+abuse inbox that holds only the kind of content, the reason and your note, never who filed it or
+who wrote the content. We never tell the person you reported who filed the report. When an
+administrator marks a report resolved or dismissed it is not deleted, so we can see how often
+something was reported, and we do not delete reports on a schedule. A report is deleted with the
+account that filed it, and removing the content it was about does not delete it. If you block a
+student, we store the block with your account so the two of you stop seeing each other's posts
+and matches. We do not tell them, and the block is deleted when you unblock them or when either
+account is deleted.`,
   },
   {
     title: 'AI assistant',
@@ -180,7 +199,8 @@ across other sites, which is why there is no cookie banner.`,
     title: 'How long we keep data',
     body: `Your account and what you post stay until you delete them or your account. Content you
 delete is hidden from the app immediately and is removed for good when an admin clears it or when
-your account is deleted. Raw usage analytics events are kept at most 12 months. Sign-in and
+your account is deleted. How long we keep reports and blocks is described under Reports and
+blocking. Raw usage analytics events are kept at most 12 months. Sign-in and
 Purdue verification codes expire within minutes. Server logs and database backups roll over
 within 30 days, and crash reports expire on Sentry's retention schedule. Expo deletes the app's
 performance data and crash reports after 90 days, in monthly batches; they are not tied to your
@@ -256,7 +276,7 @@ export default function Privacy() {
             <div>
               <h1 className="page-title">Privacy policy</h1>
               <p className="page-sub">
-                Last updated November 29, 2026. The short version: your data stays in our own database, we
+                Last updated November 30, 2026. The short version: your data stays in our own database, we
                 use no advertising trackers, we never store your Purdue password, and you can opt out of
                 analytics or delete your account anytime.
               </p>

@@ -295,6 +295,39 @@ failure to read it fails the list rather than show a blocked user's content;
 lost and found answers its empty `unavailable` list. A post's `replyCount`
 still counts replies from blocked users, whose text the thread leaves out.
 
+## What the Privacy page says
+
+The "Reports and blocking" section of the Privacy policy
+(`boilerindy-react/src/pages/Privacy.tsx`, pinned by `Privacy.test.tsx`) makes
+promises that only this code can keep, so change them together. The ones that
+live in the schema, the retention jobs and the routes are pinned by
+`test/reportsPrivacy.test.mjs`, which fails when one stops being true:
+
+- **What a report stores.** The target type and id, the reason, the note (up to
+  500 characters), the time and the reporter's account, in `content_reports`; a
+  listing report is also written to `marketplace_reports`, which drives the
+  automatic hide.
+- **Who reads it.** Admins only. The queue at `/admin/reports` shows the
+  reporter's display name; the alert email (see [New report
+  alerts](#new-report-alerts)) holds the type, the reason and the note and
+  nothing else. No route a student can call returns who filed a report: the
+  owner of a hidden listing is shown a count (`reportCount`), not reasons,
+  notes or reporters.
+- **How long a report is kept.** Resolving or dismissing a report keeps it, and
+  nothing in `src/` or `db/supabase-retention.sql` deletes reports, so the
+  policy says they are not deleted on a schedule. A report goes with the
+  account that filed it (`reporter_id` is `ON DELETE CASCADE` on both tables)
+  and outlives the content it was about (`target_id` has no foreign key).
+- **Blocks.** A block goes when its owner unblocks (`DELETE
+  /api/me/blocks/:userId`) and when either account is deleted (both columns of
+  `blocked_users` cascade). Nothing tells the blocked student.
+
+To limit how long reports are kept, add a job to `db/supabase-retention.sql`
+(README "Database setup" step 51) and to the list in
+`test/retentionJobs.test.mjs`, change the "we do not delete reports on a
+schedule" sentence and its check in `test/reportsPrivacy.test.mjs`, and update
+the page's "Last updated" date.
+
 ## What a client needs to call
 
 The website and the native app (boilerindy-app#59) call `POST /api/reports`

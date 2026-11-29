@@ -1,0 +1,75 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+
+// The Privacy page's "Reports and blocking" section promises things only the
+// database and the routes can keep: a report is deleted with the account that
+// filed it and is not deleted on a schedule, nothing a student can call returns
+// who filed one, and a block goes when either account does. These tests pin each
+// promise to the code, the way test/retentionJobs.test.mjs pins the analytics
+// window, so a change to the code has to change the policy with it (see
+// docs/moderation.md, "What the Privacy page says").
+
+const ROOT = new URL('../', import.meta.url)
+const read = (path) => readFileSync(new URL(path, ROOT), 'utf8')
+// The page wraps its text across lines, so compare it with the whitespace folded.
+const policy = read('boilerindy-react/src/pages/Privacy.tsx').replace(/\s+/g, ' ')
+
+// The columns of one CREATE TABLE statement: everything up to its closing ");".
+function columnsOf(sql, table) {
+  const match = sql.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([\\s\\S]*?)\\n\\);`))
+  assert.ok(match, `${table} is not created in its schema file`)
+  return match[1]
+}
+
+// Every .mjs file under a folder (a trailing slash), as a path from the repo root.
+function sourceFiles(dir) {
+  const files = []
+  for (const entry of readdirSync(new URL(dir, ROOT), { withFileTypes: true })) {
+    if (entry.isDirectory()) files.push(...sourceFiles(`${dir}${entry.name}/`))
+    else if (entry.name.endsWith('.mjs')) files.push(`${dir}${entry.name}`)
+  }
+  return files
+}
+
+test('a report is deleted with the account that filed it, and outlives what it was about', () => {
+  const reports = columnsOf(read('db/supabase-report-and-block.sql'), 'content_reports')
+  assert.match(reports, /reporter_id\s+UUID NOT NULL REFERENCES users\(id\) ON DELETE CASCADE/)
+  // No foreign key on the target: it lives in seven tables, and a report must
+  // outlive a purged one.
+  assert.match(reports, /target_id\s+UUID NOT NULL,/)
+  // A listing report is also stored here, which drives the automatic hide.
+  const listing = columnsOf(read('db/supabase-marketplace.sql'), 'marketplace_reports')
+  assert.match(listing, /reporter_id UUID NOT NULL REFERENCES users\(id\) ON DELETE CASCADE/)
+  assert.match(
+    policy,
+    /A report is deleted with the account that filed it, and removing the content it was about does not delete it\./,
+  )
+})
+
+test('a block is deleted with either account, and by unblocking', () => {
+  const blocks = columnsOf(read('db/supabase-report-and-block.sql'), 'blocked_users')
+  assert.match(blocks, /blocker_id UUID NOT NULL REFERENCES users\(id\) ON DELETE CASCADE/)
+  assert.match(blocks, /blocked_id UUID NOT NULL REFERENCES users\(id\) ON DELETE CASCADE/)
+  assert.match(read('src/routes/blocks.mjs'), /router\.delete\('\/api\/me\/blocks\/:userId'/)
+  assert.match(policy, /the block is deleted when you unblock them or when either account is deleted\./)
+})
+
+test('nothing deletes a report on a schedule, as the policy says', () => {
+  assert.match(policy, /we do not delete reports on a schedule/)
+  // No retention job names a report table or the block list.
+  assert.doesNotMatch(read('db/supabase-retention.sql'), /content_reports|marketplace_reports|blocked_users/)
+  // Nor does any server code: reports are inserted, read by the admin queue and
+  // closed with a status, never deleted.
+  const files = ['server.mjs', ...sourceFiles('src/'), ...sourceFiles('scripts/')]
+  for (const file of files) {
+    assert.doesNotMatch(read(file), /from\('content_reports'\)[^;]{0,200}\.delete\(/, `${file} deletes from content_reports`)
+  }
+})
+
+test('only the admin queue reads reports, so nothing a student can call returns who filed one', () => {
+  const readers = sourceFiles('src/').filter((file) => /from\('content_reports'\)\s*\.select\(/.test(read(file)))
+  assert.deepEqual(readers, ['src/routes/adminReports.mjs'])
+  assert.match(read('src/routes/adminReports.mjs'), /router\.get\('\/api\/admin\/reports', requireAuth, requireAdmin,/)
+  assert.match(policy, /Only BoilerIndy administrators can read reports\./)
+})
