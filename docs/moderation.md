@@ -191,7 +191,9 @@ User, and so on), the reason, the reporter's note folded to one line and cut to
 200 characters, and a button to `/admin/reports` on `CLIENT_APP_URL`. Nothing
 else: not the reporter's name, email or id, not the author, not the content. A
 forwarded copy shows nothing the queue would not show an admin. The note is
-escaped, so it cannot put markup or links in the inbox.
+escaped, so it cannot add markup or HTML links to the message (a mail client may
+still make a plain web address in it clickable, so treat one the way you would in
+the queue).
 
 **Best effort.** The route answers first and never waits for the email. When
 the send fails, it is logged as `[report-alert] could not send the new-report
