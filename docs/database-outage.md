@@ -58,6 +58,16 @@ the 6-hourly ingest (events count as stale after 26 hours, so a 12-hour
 schedule would empty the board after two failed runs), and the nightly
 retention jobs (small deletes, once a day).
 
+**Since the Disk IO check of 2026-11-29**, which found the daily dips in the
+Disk IO budget come from swapping on Nano rather than from BoilerIndy's
+queries, two free changes take most of the remaining load off the database:
+the reminder run and the fast tick can run on the API's own timers
+(`PUSH_TICKS_IN_PROCESS`, with their pg_cron jobs paused; see
+[push-notifications.md](push-notifications.md#running-the-ticks-in-the-api-process)),
+and a daily job vacuums pg_net's response log, which autovacuum never touches
+(README step 61, `db/supabase-pg-net-vacuum.sql`). Neither adds memory, so
+Micro compute is still the lasting fix.
+
 ## How to tell
 
 - `curl -s https://boilerindy-api.onrender.com/api/health/db` answers 200

@@ -728,6 +728,56 @@ app half ships, so the order is free):
 4. Make sure the fast tick's job (README step 57) is scheduled, then track a
    real bus from a TestFlight build: it updates, says Arriving, and ends.
 
+## Running the ticks in the API process
+
+The reminder run and the fast tick can run on the server's own timers instead
+of waiting for pg_cron to POST them. With `PUSH_TICKS_IN_PROCESS=on` (README
+environment table), the server starts both once it is listening
+(`startPushTicks` in `src/pushTicks.mjs`, on the runners `createPushRouter`
+exposes as `router.pushTicks`), at the jobs' intervals: the fast tick every
+minute, the reminder run every 5 minutes. They need no `PUSH_CRON_SECRET`, and
+the server logs one line when they start:
+
+```text
+[push] in-process ticks on: the fast tick every 60 s, the reminder run every 300 s
+```
+
+Why: the read-only Disk IO check of 2026-11-29 found the two pg_cron jobs were
+most of what the production database did, 1,728 of its 1,764 job runs a day
+and about 85% of all statement time, through pg_cron's run log and pg_net's
+request queue and response log. Their run-log writes every minute also meant
+the database was never idle for two minutes, so Supabase's `archive_timeout`
+(120 s) forced a new 16 MB WAL file every two minutes around the clock, nearly
+all of the data disk's traffic. On the timers, the ticks read and write what
+they always did, through PostgREST, and the database can go quiet between real
+requests.
+
+Switching over (owner):
+
+1. Set `PUSH_TICKS_IN_PROCESS=on` on Render and let it redeploy; the log shows
+   the line above. For a while both the timers and the jobs run, which is
+   safe: the fast tick's lock is shared by its route and its timer in one
+   process, and every send is claimed in the database first.
+2. Pause the two jobs in the Supabase SQL Editor. `active := false` keeps each
+   job's command, so the cron secret never has to be typed again:
+
+   ```sql
+   select cron.alter_job((select jobid from cron.job where jobname = 'boilerindy-push-fast-tick'), active := false);
+   select cron.alter_job((select jobid from cron.job where jobname = 'boilerindy-push-reminders'), active := false);
+   ```
+
+3. Keep something calling the API at least every 15 minutes, or Render's free
+   instance sleeps and the timers sleep with it: until now pg_cron's calls kept
+   it awake. The UptimeRobot monitor on `/api/health/db` (every 5 minutes, see
+   [database-outage.md](database-outage.md#alerts)) does that; the GitHub
+   keep-warm workflow is only a backstop, since GitHub throttles scheduled
+   workflows ([keep-warm.md](keep-warm.md)).
+
+Going back: run the same `cron.alter_job` lines with `active := true`, then set
+`PUSH_TICKS_IN_PROCESS=off`. The routes never went away. While the timers run,
+a deploy or a restart skips at most one tick, and a second instance of the
+server would run every tick twice, with the claims stopping double sends.
+
 ## Platform notes
 
 - iPhone and iPad deliver web push only to apps added to the Home Screen
@@ -738,7 +788,10 @@ app half ships, so the order is free):
   cannot subscribe on `vite dev`; use `vite preview` or the deployed site.
 - Reminders fire only when the runner is called while the API is awake. The
   pg_cron request is what wakes Render, so the practical lag is the cron
-  interval plus the cold start (see `docs/keep-warm.md`).
+  interval plus the cold start (see `docs/keep-warm.md`). With
+  `PUSH_TICKS_IN_PROCESS` on and the jobs paused, nothing inside Supabase calls
+  the API any more, so an outside monitor has to keep it awake
+  ([Running the ticks in the API process](#running-the-ticks-in-the-api-process)).
 - The e2e suite (`e2e/push.spec.js`) exercises the Settings card against the
   mock backend; there is no push service in headless Chromium, so the subscribe
   flow itself is verified by hand.
@@ -749,7 +802,9 @@ app half ships, so the order is free):
   `VAPID_PRIVATE_KEY` and redeploy. Subscriptions and devices stay in their
   tables for when keys return.
 - Pause reminders only: `select cron.unschedule('boilerindy-push-reminders');`
-  or unset `PUSH_CRON_SECRET`.
+  or unset `PUSH_CRON_SECRET`. With `PUSH_TICKS_IN_PROCESS` on, set it off
+  instead (that pauses the fast tick too), or stop the reminder kinds with
+  `PUSH_KINDS_OFF`.
 - Stop one kind, on every device the server sends it to: add its id to
   `PUSH_KINDS_OFF` on Render ([Stopping a kind](#stopping-a-kind-push_kinds_off)).
 - Pause campus alert pushes only, keeping the banners: set

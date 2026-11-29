@@ -62,6 +62,7 @@ import { createFriendsRouter } from './src/routes/friends.mjs'
 import { createDiningPublicRouter, createDiningRouter } from './src/routes/dining.mjs'
 import { createCampusPublicRouter, createTransitReads } from './src/routes/campus.mjs'
 import { createPushPublicRouter, createPushRouter } from './src/routes/push.mjs'
+import { startPushTicks } from './src/pushTicks.mjs'
 import { createBoardRouter } from './src/routes/board.mjs'
 import { createAssistantRouter } from './src/routes/assistant.mjs'
 import { createAnalyticsRouter } from './src/routes/analytics.mjs'
@@ -943,9 +944,12 @@ async function getCached(key, ttlMs, producer) {
 // this bus's routes (/api/live-activities) take a signed-out phone too, so
 // they read the session's user with getCurrentUser rather than requireAuth,
 // under the widget-read limits; the tick sends its updates with the APNs
-// sender and reads the stops through transitReads.
+// sender and reads the stops through transitReads. The router also carries
+// the reminder run and the fast tick as pushRouter.pushTicks, which the
+// listen callback below puts on timers with PUSH_TICKS_IN_PROCESS on.
 // ============================================================
-app.use(createPushRouter({ supabase, requireAuth, pushWriteRateLimit, pushTestRateLimit, widgetReadIpRateLimit, widgetReadRateLimit, vapidKeys, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, getDiningSnapshot, kindsOff: pushKindsOff.off, expoAccessToken: EXPO_ACCESS_TOKEN, getCached, campusAlertPush: campusAlertPushEnabled, adminEmails: [...adminEmails], getCurrentUser, sendLiveActivity: apnsSender?.send ?? null, readArrivals: transitReads.readArrivals }))
+const pushRouter = createPushRouter({ supabase, requireAuth, pushWriteRateLimit, pushTestRateLimit, widgetReadIpRateLimit, widgetReadRateLimit, vapidKeys, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, getDiningSnapshot, kindsOff: pushKindsOff.off, expoAccessToken: EXPO_ACCESS_TOKEN, getCached, campusAlertPush: campusAlertPushEnabled, adminEmails: [...adminEmails], getCurrentUser, sendLiveActivity: apnsSender?.send ?? null, readArrivals: transitReads.readArrivals })
+app.use(pushRouter)
 
 // A feed that timed out, dropped the connection or answered a gateway status
 // is the feed host's outage, not a bug here, and the source row already shows
@@ -1208,4 +1212,9 @@ app.listen(port, host, async (err) => {
   // deploy does not wait on BoilerLink's paged fetch. The keep-warm pinger
   // keeps the process (and so this cache) alive between visits.
   setTimeout(() => void clubDirectoryCache.refresh(), 5_000).unref()
+  // The push ticks on this process's own timers instead of pg_cron's POSTs
+  // (src/pushTicks.mjs, the 2026-11-29 Disk IO check). Off by default; once
+  // it is on and the log shows the line, pause the two pg_cron jobs
+  // (docs/push-notifications.md#running-the-ticks-in-the-api-process).
+  if (envSwitch('PUSH_TICKS_IN_PROCESS')) startPushTicks({ ticks: pushRouter.pushTicks })
 })
