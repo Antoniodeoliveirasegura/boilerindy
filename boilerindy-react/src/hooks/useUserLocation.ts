@@ -1,17 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
-// Cached, prompt-frugal geolocation for the dashboard.
+// Cached geolocation for the dashboard's bus card, asked for only on a press.
 //
-// The problem this solves: calling navigator.geolocation.getCurrentPosition on
-// every mount re-shows the browser's "allow location?" prompt each login when
-// the grant doesn't persist (one-time allow, private windows, cleared on close).
+// The browser's "allow location?" prompt appears only when the student presses
+// the card's button (request()), never because a page loaded (issue #527). The
+// dashboard used to ask on its first load, and since sign-out clears the flag
+// that remembered the ask (issue #294), it asked again after every sign-out.
 //
 // Strategy:
-// - Return the last known position instantly from localStorage ("saved to
-//   memory") so the UI never waits and survives a non-persisting grant.
-// - Use the Permissions API: if already granted, refresh silently (no prompt).
-// - Only ever surface the prompt ONCE (tracked in localStorage), and only when
-//   autoPrompt is set - so a returning user is never nagged again.
+// - Return the last known position instantly from localStorage, so the card
+//   never waits and survives a grant that does not persist (one-time allow,
+//   private windows, cleared on close).
+// - Read the Permissions API on mount, which never prompts: a location already
+//   allowed refreshes silently, a blocked one drops the cached position, and a
+//   browser that would ask waits for request().
 //
 // What is stored is deliberately less than what is used (issue #294): the cache
 // keeps coordinates rounded to 3 decimals (roughly 110 m) with a write time and
@@ -21,23 +23,41 @@ import { useEffect, useState } from 'react'
 
 export type UserLocation = { lat: number; lon: number }
 
+/**
+ * Where the location stands, for the bus card's button (issue #527).
+ * - `idle`: no position yet; the button offers to find one.
+ * - `asking`: a request is in flight, and the browser may be showing its prompt.
+ * - `located`: a position is known, live or from the cache.
+ * - `denied`: the student or the browser said no.
+ * - `failed`: the browser found no position in time; the button can try again.
+ * - `unsupported`: this browser has no geolocation, so the card offers nothing.
+ */
+export type LocationStatus = 'idle' | 'asking' | 'located' | 'denied' | 'failed' | 'unsupported'
+
+export type UserLocationState = {
+  location: UserLocation | null
+  status: LocationStatus
+  /** Asks the browser for the position: the only call that can show its prompt. */
+  request: () => void
+}
+
 const CACHE_KEY = 'boilerindy-user-location-v2'
 // Full-precision, untimestamped entries written by builds before issue #294.
 const LEGACY_CACHE_KEY = 'boilerindy-user-location-v1'
+// The "already asked" flag of the builds that prompted on load, before issue #527.
 const ASKED_KEY = 'boilerindy-geo-asked-v1'
 export const CACHE_TTL_MS = 12 * 60 * 60 * 1000
 
 /**
- * Every key this hook reads or writes, for sign-out to clear (issue #294).
- * ASKED_KEY is included on purpose: the next student on a shared machine should
- * get their own one-time permission prompt rather than silently running with no
- * location. The cost is one extra prompt for a student whose token was revoked
- * or expired and who signs back in on their own laptop; do not "fix" that by
- * keeping the key.
+ * Every key this hook has written, for sign-out to clear (issue #294). Nothing
+ * writes ASKED_KEY since issue #527, but an older build may have left it, so
+ * sign-out still clears it and mounting the hook drains it.
  */
 export const LOCATION_STORAGE_KEYS: readonly string[] = [CACHE_KEY, LEGACY_CACHE_KEY, ASKED_KEY]
 
 const GEO_OPTS: PositionOptions = { enableHighAccuracy: false, timeout: 8000, maximumAge: 120000 }
+// GeolocationPositionError.PERMISSION_DENIED, written out because jsdom has no such class.
+const PERMISSION_DENIED = 1
 
 function coarse(value: number): number {
   return Math.round(value * 1000) / 1000
@@ -66,83 +86,88 @@ export function writeCache(loc: UserLocation, now: number = Date.now()): void {
   }
 }
 
-function removeLegacyCache(): void {
+function removeKeys(keys: readonly string[]): void {
   try {
-    localStorage.removeItem(LEGACY_CACHE_KEY)
+    for (const key of keys) localStorage.removeItem(key)
   } catch {
     /* storage unavailable */
   }
 }
 
-function hasAsked(): boolean {
-  try {
-    return localStorage.getItem(ASKED_KEY) === '1'
-  } catch {
-    return false
-  }
-}
+const hasGeolocation = () => Boolean(navigator.geolocation)
 
-function markAsked(): void {
-  try {
-    localStorage.setItem(ASKED_KEY, '1')
-  } catch {
-    /* ignore */
-  }
+type LocationState = Omit<UserLocationState, 'request'>
+
+function initialState(): LocationState {
+  const location = readCache()
+  if (location) return { location, status: 'located' }
+  return { location: null, status: hasGeolocation() ? 'idle' : 'unsupported' }
 }
 
 /**
- * @param autoPrompt When true, the browser permission prompt may be shown - but
- *   at most once, ever (subsequent loads reuse the cached position instead of
- *   re-prompting). When false, location is only read if permission is already
- *   granted. Defaults to false.
+ * The student's position for the dashboard: the cached one at once, a silent
+ * refresh when location is already allowed, and the browser's prompt only from
+ * request(), which the bus card's button calls.
  */
-export function useUserLocation({ autoPrompt = false }: { autoPrompt?: boolean } = {}): UserLocation | null {
-  const [location, setLocation] = useState<UserLocation | null>(() => readCache())
+export function useUserLocation(): UserLocationState {
+  const [state, setState] = useState<LocationState>(initialState)
+
+  // One read of the position. A fix replaces the cache. A denial drops the
+  // cached position too, since the student said no; any other failure (no fix
+  // in time, no signal) keeps a cached position when there is one.
+  const locate = useCallback(() => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const location = { lat: pos.coords.latitude, lon: pos.coords.longitude }
+        writeCache(location)
+        setState({ location, status: 'located' })
+      },
+      (err) => {
+        if (err.code === PERMISSION_DENIED) {
+          removeKeys([CACHE_KEY])
+          setState({ location: null, status: 'denied' })
+        } else {
+          setState((s) => (s.location ? { ...s, status: 'located' } : { location: null, status: 'failed' }))
+        }
+      },
+      GEO_OPTS,
+    )
+  }, [])
 
   useEffect(() => {
-    // Drain the old full-precision key even on a machine where nobody ever
+    // Drain the keys older builds wrote, even on a machine where nobody ever
     // signs out, and even where geolocation is unavailable.
-    removeLegacyCache()
+    removeKeys([LEGACY_CACHE_KEY, ASKED_KEY])
 
-    if (!navigator.geolocation) return
-
-    const fetchNow = () =>
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const loc = { lat: pos.coords.latitude, lon: pos.coords.longitude }
-          setLocation(loc)
-          writeCache(loc)
-        },
-        () => {
-          /* denied / unavailable - keep the cached value, if any */
-        },
-        GEO_OPTS,
-      )
-
-    // Prompt at most once, ever; only on an explicit autoPrompt request.
-    const maybePromptOnce = () => {
-      if (autoPrompt && !hasAsked()) {
-        markAsked()
-        fetchNow()
-      }
+    if (!hasGeolocation() || !navigator.permissions?.query) return
+    let live = true
+    navigator.permissions
+      .query({ name: 'geolocation' as PermissionName })
+      .then((permission) => {
+        if (!live) return
+        if (permission.state === 'granted') {
+          // Allowed before, so reading the position shows no prompt.
+          setState((s) => (s.location ? s : { location: null, status: 'asking' }))
+          locate()
+        } else if (permission.state === 'denied') {
+          removeKeys([CACHE_KEY])
+          setState({ location: null, status: 'denied' })
+        }
+        // 'prompt': reading the position now would ask, so wait for request().
+      })
+      .catch(() => {
+        /* no answer: wait for request(), as for 'prompt' */
+      })
+    return () => {
+      live = false
     }
+  }, [locate])
 
-    if (navigator.permissions?.query) {
-      navigator.permissions
-        .query({ name: 'geolocation' as PermissionName })
-        .then((status) => {
-          if (status.state === 'granted') {
-            fetchNow() // already allowed → silent, no prompt
-          } else if (status.state === 'prompt') {
-            maybePromptOnce()
-          }
-          // 'denied' → do nothing; cached value (if any) stays
-        })
-        .catch(maybePromptOnce)
-    } else {
-      maybePromptOnce()
-    }
-  }, [autoPrompt])
+  const request = useCallback(() => {
+    if (!hasGeolocation()) return
+    setState((s) => ({ ...s, status: 'asking' }))
+    locate()
+  }, [locate])
 
-  return location
+  return { ...state, request }
 }

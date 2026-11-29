@@ -219,3 +219,64 @@ test.describe('Client data cache', () => {
     expect(asked[0]).toBe('riverwalk-apartments')
   })
 })
+
+// Issue #527: the dashboard asked for the browser's location on its first
+// load, and again after every sign-out. Only the Live shuttles card's button
+// asks now. Each test counts the page's calls to getCurrentPosition, the call
+// that shows the browser's prompt.
+test.describe('Location', () => {
+  const crimson = {
+    routes: [{ RouteID: 31, Description: 'Route 1 - Crimson', MapLineColor: '#990000' }],
+    stops: [{ RouteID: 31, RouteStopID: 1001, Latitude: 39.7742, Longitude: -86.1761, Description: 'Campus Center' }],
+    vehicles: [{ VehicleID: 501, RouteID: 31, Latitude: 39.7745, Longitude: -86.1756, GroundSpeed: 12, Name: '501' }],
+  }
+  const asks = (page) => page.evaluate(() => window.__locationAsks)
+
+  test('the dashboard does not ask on load, and the Live shuttles button does', async ({ page, context, mockApi }) => {
+    await page.addInitScript(() => {
+      const read = Geolocation.prototype.getCurrentPosition
+      window.__locationAsks = 0
+      Geolocation.prototype.getCurrentPosition = function (...args) {
+        window.__locationAsks += 1
+        return read.apply(this, args)
+      }
+    })
+    mockApi.login()
+    mockApi.seedTransit(crimson)
+    await page.goto('/dashboard')
+    const card = page.locator('[data-widget-id="live-shuttles"]')
+    const button = card.getByRole('button', { name: 'Use my location' })
+    await expect(button).toBeVisible()
+    await page.waitForLoadState('networkidle')
+    expect(await asks(page)).toBe(0)
+
+    // Allow location as the student would in the browser's prompt, then press.
+    await context.grantPermissions(['geolocation'])
+    await context.setGeolocation({ latitude: 39.7739, longitude: -86.1853 })
+    await button.click()
+    await expect(card.getByText('ETA to you')).toBeVisible()
+    await expect(card.getByRole('button', { name: 'Update location' })).toBeVisible()
+    expect(await asks(page)).toBe(1)
+  })
+
+  test('a blocked request says location is off and offers to try again', async ({ page, mockApi }) => {
+    // Every read fails the way it does once the student blocks location.
+    await page.addInitScript(() => {
+      window.__locationAsks = 0
+      Geolocation.prototype.getCurrentPosition = function (_success, error) {
+        window.__locationAsks += 1
+        error?.({ code: 1, message: 'User denied Geolocation' })
+      }
+    })
+    mockApi.login()
+    mockApi.seedTransit(crimson)
+    await page.goto('/dashboard')
+    const card = page.locator('[data-widget-id="live-shuttles"]')
+    await card.getByRole('button', { name: 'Use my location' }).click()
+    await expect(card.getByRole('status')).toHaveText(
+      'Location is off. Allow it for this site in your browser settings, then try again.',
+    )
+    await expect(card.getByRole('button', { name: 'Try again' })).toBeVisible()
+    expect(await asks(page)).toBe(1)
+  })
+})

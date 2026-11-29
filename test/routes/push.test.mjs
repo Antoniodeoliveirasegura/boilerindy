@@ -81,36 +81,35 @@ async function withApp(
   }
   const app = express()
   app.use(express.json())
-  app.use(
-    createPushRouter({
-      supabase,
-      requireAuth: (req, res, next) => {
-        if (!user) return res.status(401).json({ error: { message: 'You must sign in to access this resource.', status: 401 } })
-        req.currentUser = user
-        next()
-      },
-      pushWriteRateLimit: limiter('push-write'),
-      pushTestRateLimit: limiter('push-test'),
-      widgetReadIpRateLimit: limiter('widget-read-ip'),
-      widgetReadRateLimit: limiter('widget-read'),
-      vapidKeys,
-      PUSH_CRON_SECRET: cronSecret,
-      pushCronSecretMatches: (header) => Boolean(cronSecret) && header === `Bearer ${cronSecret}`,
-      warnCronTransient: (route, error) => transientWarnings.push({ route, error }),
-      getDiningSnapshot,
-      kindsOff,
-      expoAccessToken,
-      sendExpo,
-      getExpoReceipts,
-      campusAlertPush,
-      readCampusAlert,
-      // The session's user for the Live Activity routes, which take a
-      // signed-out phone too; the APNs sender and the stop reads are stubs.
-      getCurrentUser: async () => user,
-      sendLiveActivity,
-      readArrivals,
-    }),
-  )
+  const router = createPushRouter({
+    supabase,
+    requireAuth: (req, res, next) => {
+      if (!user) return res.status(401).json({ error: { message: 'You must sign in to access this resource.', status: 401 } })
+      req.currentUser = user
+      next()
+    },
+    pushWriteRateLimit: limiter('push-write'),
+    pushTestRateLimit: limiter('push-test'),
+    widgetReadIpRateLimit: limiter('widget-read-ip'),
+    widgetReadRateLimit: limiter('widget-read'),
+    vapidKeys,
+    PUSH_CRON_SECRET: cronSecret,
+    pushCronSecretMatches: (header) => Boolean(cronSecret) && header === `Bearer ${cronSecret}`,
+    warnCronTransient: (route, error) => transientWarnings.push({ route, error }),
+    getDiningSnapshot,
+    kindsOff,
+    expoAccessToken,
+    sendExpo,
+    getExpoReceipts,
+    campusAlertPush,
+    readCampusAlert,
+    // The session's user for the Live Activity routes, which take a
+    // signed-out phone too; the APNs sender and the stop reads are stubs.
+    getCurrentUser: async () => user,
+    sendLiveActivity,
+    readArrivals,
+  })
+  app.use(router)
   // Stands in for apiNotFound: where the cron route falls through to.
   app.use((_req, res) => res.status(404).json({ error: { message: 'Not found.', status: 404 } }))
   await serve(app, async (base) => {
@@ -123,7 +122,7 @@ async function withApp(
       const text = await response.text()
       return { status: response.status, headers: response.headers, body: text ? JSON.parse(text) : null }
     }
-    await run({ call, supabase, limiterHits, transientWarnings, expoRequests, expoTokens, receiptRequests })
+    await run({ call, supabase, limiterHits, transientWarnings, expoRequests, expoTokens, receiptRequests, ticks: router.pushTicks })
   })
 }
 
@@ -1000,6 +999,63 @@ test('a Supabase 504 in the fast tick, on both attempts, answers 503 and goes to
     assert.equal(res.status, 503)
     assert.equal(supabase.queriesOf('campus_alert_messages').length, 2, 'retried once')
     assert.deepEqual(transientWarnings.map((w) => [w.route, w.error.status]), [['POST /api/internal/push/fast-tick', 504]])
+  })
+})
+
+// ── The in-process ticks (PUSH_TICKS_IN_PROCESS, src/pushTicks.mjs) ─────────
+
+test('the in-process runners need no cron token and answer what the routes answer', async () => {
+  const tables = { push_settings: () => ({ data: [], error: null }), push_tickets: () => ({ data: [], error: null }) }
+  await withApp({ tables, cronSecret: '' }, async ({ call, supabase, ticks }) => {
+    // With PUSH_CRON_SECRET unset the routes do not exist; the timers still run.
+    assert.equal((await call('POST', '/api/internal/push/run-reminders', undefined, { authorization: 'Bearer anything' })).status, 404)
+    const reminders = await ticks.runReminderTick({ source: '[push] in-process reminder run' })
+    assert.equal(reminders.status, 200)
+    assert.equal(reminders.body.ok, true)
+    assert.equal(reminders.body.sent, 0)
+    const [settings] = supabase.queriesOf('push_settings')
+    assert.ok(hasCall(settings.chain, 'eq', 'deadline_reminders', true))
+    const fast = await ticks.runFastTick({ source: '[push] in-process fast tick' })
+    assert.deepEqual(fast, { status: 200, body: { campusAlerts: { ok: false, reason: 'off' }, liveActivities: { ok: false, reason: 'off' } } })
+  })
+})
+
+test("an in-process tick's warnings and errors name the timer, not the route", async (t) => {
+  const gateway = () => ({ data: null, error: { message: 'Gateway Timeout' }, status: 504 })
+  await withApp({ tables: { push_settings: gateway } }, async ({ ticks, transientWarnings }) => {
+    const res = await ticks.runReminderTick({ source: '[push] in-process reminder run' })
+    assert.equal(res.status, 503)
+    assert.deepEqual(transientWarnings.map((w) => [w.route, w.error.status]), [['[push] in-process reminder run', 504]])
+  })
+  const errors = t.mock.method(console, 'error', () => {})
+  const broken = () => ({ data: null, error: { code: '42501', message: 'permission denied for table push_settings' }, status: 401 })
+  await withApp({ tables: { push_settings: broken } }, async ({ ticks }) => {
+    const res = await ticks.runReminderTick({ source: '[push] in-process reminder run' })
+    assert.deepEqual(res, { status: 500, body: { ok: false, error: 'Reminder run failed.' } })
+  })
+  assert.ok(errors.mock.calls.some((c) => String(c.arguments[0]) === '[push] in-process reminder run:'))
+})
+
+test('the fast tick route and its timer share one lock: a call while the other runs is skipped', async () => {
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  let reads = 0
+  const readCampusAlert = async () => {
+    reads += 1
+    await gate
+    return { fetchedAt: Date.now(), alert: null }
+  }
+  await withApp({ campusAlertPush: true, readCampusAlert }, async ({ call, ticks }) => {
+    const timer = ticks.runFastTick({ source: '[push] in-process fast tick' })
+    while (reads === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    const route = await call('POST', '/api/internal/push/fast-tick', undefined, CRON_AUTH)
+    assert.deepEqual([route.status, route.body], [200, { skipped: 'busy' }])
+    release()
+    const done = await timer
+    assert.equal(done.status, 200)
+    assert.equal(done.body.liveActivities.reason, 'off')
   })
 })
 

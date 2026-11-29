@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import Home from './Home'
@@ -63,6 +63,9 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  // jsdom has neither; the location tests stub them.
+  Reflect.deleteProperty(navigator, 'geolocation')
+  Reflect.deleteProperty(navigator, 'permissions')
   auth.onboarding.linkedSourceCount = 0
   auth.user.aiOptIn = false
   auth.user.calendarRemindersOff = true
@@ -486,4 +489,93 @@ it('says when a favorite dish is back tomorrow', async () => {
   } finally {
     vi.mocked(authRequest).mockImplementation(base)
   }
+})
+
+// Issue #527: the dashboard asked for the browser's location on its first
+// load, and again after every sign-out. The Live shuttles card now asks only
+// from its button, and says so when location is off.
+const crimson = {
+  routes: [{ RouteID: 31, Description: 'Route 1 - Crimson', MapLineColor: '#990000' }],
+  stops: [{ RouteID: 31, RouteStopID: 1001, Latitude: 39.7742, Longitude: -86.1761, Description: 'Campus Center' }],
+  vehicles: [{ VehicleID: 501, RouteID: 31, Latitude: 39.7745, Longitude: -86.1756, GroundSpeed: 12, Name: '501' }],
+}
+
+function serveTransit() {
+  fetchMock.mockImplementation(async (url: unknown) => {
+    const path = String(url)
+    if (path === '/api/transit/routes') return new Response(JSON.stringify(crimson.routes))
+    if (path === '/api/transit/stops') return new Response(JSON.stringify(crimson.stops))
+    if (path === '/api/transit/vehicles') return new Response(JSON.stringify(crimson.vehicles))
+    if (path === '/api/transit/places') return new Response(JSON.stringify({ places: [] }))
+    return new Response(JSON.stringify({ reply: 'ok' }))
+  })
+}
+
+// A browser that would prompt for location. A denied read fails at once; any
+// other read waits for the test to answer through the mock's recorded callbacks.
+function stubGeolocation(answer: 'hold' | 'deny' = 'hold') {
+  const getCurrentPosition = vi.fn((_success: PositionCallback, error?: PositionErrorCallback | null) => {
+    if (answer === 'deny') error?.({ code: 1 } as GeolocationPositionError)
+  })
+  const query = vi.fn(async () => ({ state: 'prompt' }) as PermissionStatus)
+  Object.defineProperty(navigator, 'geolocation', { value: { getCurrentPosition }, configurable: true })
+  Object.defineProperty(navigator, 'permissions', { value: { query }, configurable: true })
+  return getCurrentPosition
+}
+
+async function shuttleCard() {
+  const heading = await screen.findByRole('heading', { name: 'Live shuttles' })
+  return within(heading.closest('.card') as HTMLElement)
+}
+
+it('never asks for location on load, and the Live shuttles button asks', async () => {
+  serveTransit()
+  const getCurrentPosition = stubGeolocation()
+  renderHome()
+
+  const card = await shuttleCard()
+  const button = await card.findByRole('button', { name: 'Use my location' })
+  expect(navigator.permissions.query).toHaveBeenCalled()
+  expect(getCurrentPosition).not.toHaveBeenCalled()
+
+  fireEvent.click(button)
+  expect(getCurrentPosition).toHaveBeenCalledTimes(1)
+  expect(card.getByRole('status')).toHaveTextContent('Finding your location…')
+  expect(button).toHaveAttribute('aria-disabled', 'true')
+  // A second press while the browser is asking asks nothing more.
+  fireEvent.click(button)
+  expect(getCurrentPosition).toHaveBeenCalledTimes(1)
+
+  act(() => getCurrentPosition.mock.calls[0][0]({ coords: { latitude: 39.7739, longitude: -86.1853 } } as GeolocationPosition))
+  expect(await card.findByText('ETA to you')).toBeInTheDocument()
+  expect(card.getByRole('status')).toHaveTextContent('Showing times to your nearest stop.')
+  // Still the same button, so keyboard focus never left it.
+  expect(card.getByRole('button', { name: 'Update location' })).toBe(button)
+  expect(button).not.toHaveAttribute('aria-disabled')
+})
+
+it('says location is off when the student blocks it, and offers to try again', async () => {
+  serveTransit()
+  const getCurrentPosition = stubGeolocation('deny')
+  renderHome()
+
+  const card = await shuttleCard()
+  fireEvent.click(await card.findByRole('button', { name: 'Use my location' }))
+  expect(getCurrentPosition).toHaveBeenCalledTimes(1)
+  expect(card.getByRole('status')).toHaveTextContent(
+    'Location is off. Allow it for this site in your browser settings, then try again.',
+  )
+  expect(card.queryByText('ETA to you')).toBeNull()
+
+  fireEvent.click(card.getByRole('button', { name: 'Try again' }))
+  expect(getCurrentPosition).toHaveBeenCalledTimes(2)
+})
+
+it('offers no location button while no buses are running', async () => {
+  stubGeolocation()
+  renderHome()
+
+  const card = await shuttleCard()
+  expect(await card.findByText(/No buses active right now/)).toBeInTheDocument()
+  expect(card.queryByRole('button', { name: 'Use my location' })).toBeNull()
 })

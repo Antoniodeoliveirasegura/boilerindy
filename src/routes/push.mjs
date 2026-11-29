@@ -179,8 +179,11 @@ export function createPushPublicRouter({ publicReadIpRateLimit, publicReadRateLi
 
 /**
  * The push settings, subscription and test-send routes, behind the session,
- * and the reminder runner the Supabase pg_cron job calls with the cron bearer
- * token, mounted by server.mjs where they used to be.
+ * and the reminder run and fast tick the Supabase pg_cron jobs call with the
+ * cron bearer token, mounted by server.mjs where they used to be. The router
+ * also carries both runners as `router.pushTicks` ({ runReminderTick,
+ * runFastTick }, each resolving to { status, body }), for the in-process
+ * timers PUSH_TICKS_IN_PROCESS turns on (src/pushTicks.mjs).
  *
  * @param {object}      deps
  * @param {object}      deps.supabase              the Supabase client
@@ -605,16 +608,15 @@ export function createPushRouter({
     }
   })
 
-  // Called by the Supabase pg_cron job in db/supabase-push.sql every 5 minutes.
-  // Bearer token, not a session: PUSH_CRON_SECRET. With the secret unset the
-  // route falls through to the JSON 404, so nothing can trigger sends by accident.
-  // A transient Supabase failure gets one retry (runCronTick); re-running the
-  // tick is safe because every delivery is claimed in push_deliveries first.
-  router.post('/api/internal/push/run-reminders', async (req, res, next) => {
-    if (!PUSH_CRON_SECRET) return next()
-    if (!pushCronSecretMatches(req.get('authorization'))) {
-      return res.status(401).json({ error: { message: 'Invalid cron secret.', status: 401 } })
-    }
+  // The reminder run, every 5 minutes: called by the Supabase pg_cron job in
+  // db/supabase-push.sql, or by this process's own timer with
+  // PUSH_TICKS_IN_PROCESS on (src/pushTicks.mjs). The route takes a bearer
+  // token, not a session: PUSH_CRON_SECRET. With the secret unset the route
+  // falls through to the JSON 404, so nothing outside can trigger sends by
+  // accident. A transient Supabase failure gets one retry (runCronTick);
+  // re-running the tick is safe because every delivery is claimed in
+  // push_deliveries first. `source` is what a warning or an error names.
+  async function runReminderTick({ source = 'POST /api/internal/push/run-reminders' } = {}) {
     // The favorite-dish alerts (issue #469) ride the same tick; re-running a
     // tick is safe for them too, since each student is claimed once a day.
     // Then the Expo receipts of earlier sends (issue #550, item 7), which only
@@ -632,14 +634,22 @@ export function createPushRouter({
       if (summary.sent || summary.failed || summary.dining?.sent || summary.dining?.failed || summary.receipts?.failed || summary.receipts?.removed) {
         console.log(`[push] reminders: ${JSON.stringify(summary)}`)
       }
-      return res.json(summary)
+      return { status: 200, body: summary }
     }
     if (outcome.transient) {
-      warnCronTransient('POST /api/internal/push/run-reminders', outcome.error)
-      return res.status(503).json({ ok: false, error: 'Reminder run skipped: upstream unavailable, the next tick will retry.' })
+      warnCronTransient(source, outcome.error)
+      return { status: 503, body: { ok: false, error: 'Reminder run skipped: upstream unavailable, the next tick will retry.' } }
     }
-    console.error('POST /api/internal/push/run-reminders:', outcome.error?.message || outcome.error)
-    res.status(500).json({ ok: false, error: 'Reminder run failed.' })
+    console.error(`${source}:`, outcome.error?.message || outcome.error)
+    return { status: 500, body: { ok: false, error: 'Reminder run failed.' } }
+  }
+  router.post('/api/internal/push/run-reminders', async (req, res, next) => {
+    if (!PUSH_CRON_SECRET) return next()
+    if (!pushCronSecretMatches(req.get('authorization'))) {
+      return res.status(401).json({ error: { message: 'Invalid cron secret.', status: 401 } })
+    }
+    const { status, body } = await runReminderTick()
+    res.status(status).json(body)
   })
 
   // Track this bus (issue #550; boilerindy-app#173, item 5): the app reports
@@ -698,26 +708,24 @@ export function createPushRouter({
     }
   })
 
-  // The fast tick (issue #550), called every minute by the pg_cron job in
+  // The fast tick (issue #550), every minute: called by the pg_cron job in
   // db/supabase-push-fast-tick.sql (README step 57) with the same bearer
-  // token: campus alerts first (src/campusAlertPush.mjs), then the Live
-  // Activities (src/liveActivities.mjs), each under its own runCronTick, so a
-  // failure in one leaves the other its turn. With both off it answers at once
-  // and reads nothing. A tick that comes while the last one is still sending
-  // (a broadcast to every device can outlast a tick) is skipped; the lock is per
-  // process, and the claims in the database cover a second instance. A
-  // transient Supabase failure gets one retry, as the reminder run's does.
+  // token, or by this process's own timer with PUSH_TICKS_IN_PROCESS on.
+  // Campus alerts first (src/campusAlertPush.mjs), then the Live Activities
+  // (src/liveActivities.mjs), each under its own runCronTick, so a failure in
+  // one leaves the other its turn. With both off it answers at once and reads
+  // nothing. A tick that comes while the last one is still sending (a
+  // broadcast to every device can outlast a tick) is skipped; the lock is per
+  // process and shared by the route and the timer, and the claims in the
+  // database cover a second instance, or pg_cron calling while the timer runs.
+  // A transient Supabase failure gets one retry, as the reminder run's does.
   const OFF = Object.freeze({ ok: false, reason: 'off' })
   let fastTickRunning = false
-  router.post('/api/internal/push/fast-tick', async (req, res, next) => {
-    if (!PUSH_CRON_SECRET) return next()
-    if (!pushCronSecretMatches(req.get('authorization'))) {
-      return res.status(401).json({ error: { message: 'Invalid cron secret.', status: 401 } })
-    }
+  async function runFastTick({ source = 'POST /api/internal/push/fast-tick' } = {}) {
     const campusOn = campusAlertPush && Boolean(readCampusAlert)
     const liveOn = liveActivitiesOn && Boolean(readArrivals)
-    if (!campusOn && !liveOn) return res.json({ campusAlerts: OFF, liveActivities: OFF })
-    if (fastTickRunning) return res.json({ skipped: 'busy' })
+    if (!campusOn && !liveOn) return { status: 200, body: { campusAlerts: OFF, liveActivities: OFF } }
+    if (fastTickRunning) return { status: 200, body: { skipped: 'busy' } }
     fastTickRunning = true
     try {
       const summary = { campusAlerts: OFF, liveActivities: OFF }
@@ -749,19 +757,31 @@ export function createPushRouter({
           failures.push(outcome)
         }
       }
-      if (!failures.length) return res.json(summary)
+      if (!failures.length) return { status: 200, body: summary }
       for (const failure of failures) {
-        if (failure.transient) warnCronTransient('POST /api/internal/push/fast-tick', failure.error)
-        else console.error('POST /api/internal/push/fast-tick:', failure.error?.message || failure.error)
+        if (failure.transient) warnCronTransient(source, failure.error)
+        else console.error(`${source}:`, failure.error?.message || failure.error)
       }
       if (failures.every((failure) => failure.transient)) {
-        return res.status(503).json({ ok: false, error: 'Fast tick skipped: upstream unavailable, the next tick will retry.' })
+        return { status: 503, body: { ok: false, error: 'Fast tick skipped: upstream unavailable, the next tick will retry.' } }
       }
-      res.status(500).json({ ok: false, error: 'Fast tick failed.' })
+      return { status: 500, body: { ok: false, error: 'Fast tick failed.' } }
     } finally {
       fastTickRunning = false
     }
+  }
+  router.post('/api/internal/push/fast-tick', async (req, res, next) => {
+    if (!PUSH_CRON_SECRET) return next()
+    if (!pushCronSecretMatches(req.get('authorization'))) {
+      return res.status(401).json({ error: { message: 'Invalid cron secret.', status: 401 } })
+    }
+    const { status, body } = await runFastTick()
+    res.status(status).json(body)
   })
 
+  // Both runners, for server.mjs to put on timers with PUSH_TICKS_IN_PROCESS
+  // on (startPushTicks in src/pushTicks.mjs) instead of waiting for pg_cron to
+  // POST them. Neither needs PUSH_CRON_SECRET: that guards only the routes.
+  router.pushTicks = { runReminderTick, runFastTick }
   return router
 }
