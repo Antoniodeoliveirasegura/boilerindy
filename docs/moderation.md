@@ -193,7 +193,9 @@ else: not the reporter's name, email or id, not the author, not the content. A
 forwarded copy shows nothing the queue would not show an admin. The note is
 escaped, so it cannot add markup or HTML links to the message (a mail client may
 still make a plain web address in it clickable, so treat one the way you would in
-the queue).
+the queue). The Privacy page says the same in the Resend line of "Who we share
+data with" (`boilerindy-react/src/pages/Privacy.tsx`, pinned by `Privacy.test.tsx`),
+so whatever this message gains, change that sentence and the page's date with it.
 
 **Best effort.** The route answers first and never waits for the email. When
 the send fails, it is logged as `[report-alert] could not send the new-report
