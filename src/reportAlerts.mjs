@@ -118,25 +118,31 @@ export function createReportAlerts({
   }
 
   function deliver() {
+    // The timer first: if it cannot be set, nothing has changed and the next report tries again.
+    const timer = setTimer(onGapEnd, gapMs)
+    // Never hold the process open for an alert.
+    if (typeof timer?.unref === 'function') timer.unref()
+    gapOpen = true
     const reports = waiting
     const total = waitingTotal
     waiting = []
     waitingTotal = 0
-    gapOpen = true
-    const timer = setTimer(onGapEnd, gapMs)
-    // Never hold the process open for an alert.
-    if (typeof timer?.unref === 'function') timer.unref()
     void send(reports, total)
   }
 
+  // Runs from a timer, where a throw would be an uncaught exception.
   function onGapEnd() {
     gapOpen = false
-    if (waitingTotal === 0) {
-      gapMs = minGapMs
-      return
+    try {
+      if (waitingTotal === 0) {
+        gapMs = minGapMs
+        return
+      }
+      gapMs = Math.min(gapMs * 2, maxGapMs)
+      deliver()
+    } catch (error) {
+      console.error('[report-alert] could not queue the follow-up email:', error?.message || error)
     }
-    gapMs = Math.min(gapMs * 2, maxGapMs)
-    deliver()
   }
 
   function notify(report) {

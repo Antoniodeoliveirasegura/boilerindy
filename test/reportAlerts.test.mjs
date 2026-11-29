@@ -201,6 +201,40 @@ test('a mailer that rejects, throws or is skipped never reaches the caller, and 
   assert.match(String(errors.mock.calls[0].arguments[1]), /daily_quota_exceeded/)
 })
 
+test('a clock that fails never throws out of notify or the timer, and the next report tries again', (t) => {
+  const errors = t.mock.method(console, 'error', () => {})
+  const clock = fakeClock()
+  const sent = []
+  let failing = false
+  const alerts = createReportAlerts({
+    sendEmail: async (message) => {
+      sent.push(message)
+      return { sent: true }
+    },
+    queueUrl: QUEUE,
+    setTimer: (fn, ms) => {
+      if (failing) throw new Error('no timers left')
+      return clock.setTimer(fn, ms)
+    },
+  })
+  alerts.notify({ targetType: 'board_post', reason: 'spam' })
+  alerts.notify({ targetType: 'board_post', reason: 'spam' })
+  failing = true
+  assert.doesNotThrow(() => clock.advance(5 * MINUTE), 'the timer callback cannot throw')
+  assert.equal(sent.length, 1, 'nothing more was sent, and the waiting report was not dropped')
+  assert.equal(errors.mock.callCount(), 1)
+  assert.match(String(errors.mock.calls[0].arguments[0]), /^\[report-alert\] could not queue the follow-up email:/)
+
+  assert.doesNotThrow(() => alerts.notify({ targetType: 'user', reason: 'spam' }), 'notify cannot throw either')
+  assert.equal(sent.length, 1)
+  assert.equal(errors.mock.callCount(), 2)
+
+  failing = false
+  alerts.notify({ targetType: 'guide', reason: 'scam' })
+  assert.equal(sent.length, 2, 'the next report tries again')
+  assert.equal(sent[1].subject, '3 new BoilerIndy reports to review', 'and the reports that waited ride along')
+})
+
 test('notify takes whatever it is given: unknown values read as themselves and nothing throws', () => {
   const { alerts, sent } = withAlerts()
   assert.doesNotThrow(() => alerts.notify(undefined))
