@@ -152,7 +152,9 @@ app: Supabase (database and authentication), Render (runs the BoilerIndy server)
 and anonymous page-performance metrics), Groq (only the AI-assistant requests described above),
 Sentry (crash and error reports, with emails, tokens, and cookies stripped out before they are
 sent), Resend (email delivery: the one-time sign-in code, the code that verifies a Purdue email,
-and advertiser account mail), Cloudflare (routes the mail you send to our @boilerindy.app
+advertiser account mail, and the alert our moderators get when something is reported, which holds
+the kind of content, the reason and the reporter's note, never who reported it or who wrote it),
+Cloudflare (routes the mail you send to our @boilerindy.app
 addresses), Expo (app updates, push delivery, and app performance and crash reports, described
 above), and TypeSafe (which reads the public campus event listings to sort them, for example whether one offers free food;
 nothing about you is sent to it). Each provider gets only what its job needs, and we only use
@@ -254,7 +256,7 @@ export default function Privacy() {
             <div>
               <h1 className="page-title">Privacy policy</h1>
               <p className="page-sub">
-                Last updated October 30, 2026. The short version: your data stays in our own database, we
+                Last updated November 29, 2026. The short version: your data stays in our own database, we
                 use no advertising trackers, we never store your Purdue password, and you can opt out of
                 analytics or delete your account anytime.
               </p>

@@ -226,6 +226,19 @@ describe('Privacy marketplace photos', () => {
   })
 })
 
+// Report alerts (docs/moderation.md, src/reportAlerts.mjs) - each new report
+// emails the moderators through Resend, so the policy's Resend line names that
+// mail and says it never names who reported the content or who wrote it.
+describe('Privacy report alerts (Resend)', () => {
+  test('the Resend line names the moderator alert and says it never names who reported it', () => {
+    renderAt('/privacy')
+    const section = screen.getByRole('heading', { name: 'Who we share data with' }).closest('section') as HTMLElement
+    const providers = (section.textContent || '').replace(/\s+/g, ' ')
+    expect(providers).toContain('Resend (email delivery: the one-time sign-in code, the code that verifies a Purdue email, advertiser account mail, and the alert our moderators get when something is reported')
+    expect(providers).toContain("which holds the kind of content, the reason and the reporter's note, never who reported it or who wrote it)")
+  })
+})
+
 // boilerindy-app PR #170 - the app sends Expo's EAS Observe its launch and
 // screen timings, device state and crash reports, so the policy says what goes,
 // that the account never does, that the analytics switch does not stop it, and
