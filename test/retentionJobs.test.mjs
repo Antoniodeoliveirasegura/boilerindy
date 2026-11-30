@@ -90,3 +90,17 @@ test('the report window is the one the Privacy page promises: a closed report go
   assert.match(counter.command, /created_at < NOW\(\) - INTERVAL '12 months'/)
   assert.equal(counter.schedule, '55 4 * * *')
 })
+
+test('the Delete account page gives the same window for a report filed about a deleted account', () => {
+  // A report about an account or its posts is not deleted with that account
+  // (content_reports.target_id has no foreign key), so the page names it as the
+  // one exception, with the window the job keeps.
+  const page = read('boilerindy-react/src/pages/DeleteAccount.tsx').replace(/\s+/g, ' ')
+  assert.match(
+    page,
+    /with one exception: a report another student filed about you or something you posted\. It stays until an administrator has closed it and for 12 months after that/,
+  )
+  const queue = jobs.find((j) => j.name === 'boilerindy-retention-content-reports')
+  assert.ok(queue, 'no content_reports retention job')
+  assert.match(queue.command, /INTERVAL '12 months'/)
+})

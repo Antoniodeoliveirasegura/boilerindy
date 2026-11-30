@@ -65,9 +65,10 @@ const SECTIONS: { title: string; icon: string; body: ReactNode }[] = [
       <>
         Deleting your account removes your profile (name, email, avatar, and Purdue link), your linked
         calendar sources and the events imported from them, your tasks, the grades you entered, your
-        calendar feed link, notification subscriptions, saved preferences, and your usage analytics
-        events. Everything you posted is removed too: board posts and replies, marketplace listings,
-        lost &amp; found reports, guide posts, study groups, and your friend profile.
+        calendar feed link, notification subscriptions, saved preferences, the reports you filed about
+        other students or their posts, the students you blocked, and your usage analytics events.
+        Everything you posted is removed too: board posts and replies, marketplace listings, lost
+        &amp; found reports, guide posts, study groups, and your friend profile.
       </>
     ),
   },
@@ -76,8 +77,11 @@ const SECTIONS: { title: string; icon: string; body: ReactNode }[] = [
     icon: 'lock',
     body: (
       <>
-        Nothing tied to your account stays in our database once it is deleted. A few copies outside it
-        take longer to go. Server logs and database backups roll over within 30 days. Photos you
+        Nothing tied to your account stays in our database once it is deleted, with one exception: a
+        report another student filed about you or something you posted. It stays until an
+        administrator has closed it and for 12 months after that, with the reason and note its author
+        gave, which may name you. A few copies outside the database take longer to go. Server logs and
+        database backups roll over within 30 days. Photos you
         uploaded to marketplace listings are not removed from storage the moment you delete: they can
         stay reachable at their direct link until we run our storage cleanup, which removes photos no
         listing uses. Crash reports sent to Sentry have emails, tokens, and cookies stripped out before

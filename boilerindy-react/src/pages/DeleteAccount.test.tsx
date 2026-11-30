@@ -87,6 +87,36 @@ describe('DeleteAccount page', () => {
   })
 })
 
+// Reports and blocking (docs/moderation.md, "What the Privacy page says") - the
+// reports and blocks a student made go with the account, but a report another
+// student filed about them or their posts does not, so the page names it as the
+// one exception and says how long it stays. The window is pinned to its
+// retention job by test/retentionJobs.test.mjs.
+describe('DeleteAccount reports', () => {
+  const text = (heading: string) => {
+    const section = screen.getByRole('heading', { level: 2, name: heading }).closest('section') as HTMLElement
+    return (section.textContent || '').replace(/\s+/g, ' ')
+  }
+
+  test('lists the reports you filed and the students you blocked among what is deleted', () => {
+    renderAt('/delete-account')
+    expect(text('What gets deleted')).toContain(
+      'the reports you filed about other students or their posts, the students you blocked,',
+    )
+  })
+
+  test('names a report filed about you as the one exception, and says how long it stays', () => {
+    renderAt('/delete-account')
+    const kept = text('What we keep')
+    expect(kept).toContain(
+      'Nothing tied to your account stays in our database once it is deleted, with one exception: a report another student filed about you or something you posted.',
+    )
+    expect(kept).toContain(
+      'It stays until an administrator has closed it and for 12 months after that, with the reason and note its author gave, which may name you.',
+    )
+  })
+})
+
 // Issue #365 - only email and Google sign-in are enabled.
 describe('DeleteAccount sign-in providers', () => {
   test('tells provider sign-ups without a password to confirm with Google, naming only Google', () => {
