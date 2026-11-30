@@ -13,7 +13,7 @@
 // README "Database setup" step 45 (db/supabase-signup-ref.sql).
 
 import 'dotenv/config'
-import { createClient } from '@supabase/supabase-js'
+import { createServerClient, dataApiFromEnv } from '../src/dataApi.mjs'
 import { isSchemaMissingError } from '../src/dbErrors.mjs'
 import { fetchAllPages } from '../src/pagedSelect.mjs'
 import { countSignups, formatSignupReport, signupReportCsv } from '../src/signupRefReport.mjs'
@@ -47,9 +47,8 @@ if (!supabaseUrl || !supabaseServiceKey) {
   process.exit(1)
 }
 
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: { autoRefreshToken: false, persistSession: false },
-})
+// The tables go where the server's do: DATA_API_URL when it is set (src/dataApi.mjs).
+const supabase = createServerClient({ supabaseUrl, serviceKey: supabaseServiceKey, dataApi: dataApiFromEnv(process.env) })
 
 // Every account, two columns each, paged past PostgREST's 1000-row cap.
 const { data: rows, error } = await fetchAllPages(

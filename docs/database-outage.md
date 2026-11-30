@@ -66,7 +66,10 @@ the reminder run and the fast tick can run on the API's own timers
 [push-notifications.md](push-notifications.md#running-the-ticks-in-the-api-process)),
 and a daily job vacuums pg_net's response log, which autovacuum never touches
 (README step 61, `db/supabase-pg-net-vacuum.sql`). Neither adds memory, so
-Micro compute is still the lasting fix.
+Micro compute is still the lasting fix. The hourly re-sync and the 6-hourly
+ingest can follow the ticks onto the API's timers (`SCHEDULED_JOBS_IN_PROCESS`,
+[scheduled-jobs-in-process.md](scheduled-jobs-in-process.md)), which leaves
+pg_cron running SQL only.
 
 ## How to tell
 
@@ -74,7 +77,8 @@ Micro compute is still the lasting fix.
   `{"ok":true}` when the API can read the database, and 503 with code
   `database_unavailable` when it cannot. `GET /api/health` never touches the
   database and stays 200 through an outage; it is the keep-warm probe, not a
-  health check of the database.
+  health check of the database. With `DATA_API_URL` set, the probe reads the
+  data API's database, where the tables are ([data-api.md](data-api.md)).
 - The Render log has one line a minute while it lasts:
   `[database] unavailable (Supabase 522 Connection timed out) at GET /api/me: 14 request(s) answered 503 database_unavailable since the previous line`.
 - Sentry has the issue `database: unavailable` (one fingerprint), with an event

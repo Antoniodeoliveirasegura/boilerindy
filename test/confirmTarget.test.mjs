@@ -59,6 +59,19 @@ test('--yes prints the host and action and passes without reading stdin', async 
   assert.equal(io.stdout.text.includes(PROMPT), false)
 })
 
+test('with DATA_API_URL set, the data API host is named too; the Supabase host is still the one to confirm', async () => {
+  const io = harness()
+  const ok = await confirmWriteTarget({ action: 'grant admin to you@gmail.com', yes: true, env: { ...env, DATA_API_URL: 'https://data.example.com' }, ...io })
+  assert.equal(ok, true)
+  assert.match(io.stdout.text, /Target Supabase project: abcdefgh\.supabase\.co\nTables and RPCs go to the data API: data\.example\.com \(DATA_API_URL\)\nAction: /)
+  const without = harness()
+  await confirmWriteTarget({ action: 'x', yes: true, env, ...without })
+  assert.doesNotMatch(without.stdout.text, /data API/)
+  const tty = harness({ tty: true })
+  whenPrompted(tty, () => tty.stdin.write('abcdefgh.supabase.co\n'))
+  assert.equal(await confirmWriteTarget({ action: 'x', env: { ...env, DATA_API_URL: 'https://data.example.com' }, ...tty }), true)
+})
+
 test('non-TTY stdin without --yes exits 1 after printing the host', async () => {
   const io = harness({ tty: false })
   const ok = await confirmWriteTarget({ action: 'update campaign', env, ...io })

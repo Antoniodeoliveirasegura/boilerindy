@@ -8,7 +8,7 @@
 // clearing; add --yes to skip the prompt (required when stdin is not a terminal).
 
 import 'dotenv/config'
-import { createClient } from '@supabase/supabase-js'
+import { createServerClient, dataApiFromEnv } from '../src/dataApi.mjs'
 import { confirmWriteTarget } from './lib/confirmTarget.mjs'
 
 function parseArgs(argv) {
@@ -41,9 +41,8 @@ if (!supabaseUrl || !supabaseServiceKey) {
   process.exit(1)
 }
 
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: { autoRefreshToken: false, persistSession: false },
-})
+// The tables go where the server's do: DATA_API_URL when it is set (src/dataApi.mjs).
+const supabase = createServerClient({ supabaseUrl, serviceKey: supabaseServiceKey, dataApi: dataApiFromEnv(process.env) })
 
 let query = supabase.from('users').select('id, email, purdue_email, purdue_linked_at, created_at')
 if (loginEmail) query = query.eq('email', loginEmail)

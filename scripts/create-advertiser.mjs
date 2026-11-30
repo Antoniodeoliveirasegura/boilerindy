@@ -18,7 +18,7 @@
 
 import 'dotenv/config'
 import crypto from 'node:crypto'
-import { createClient } from '@supabase/supabase-js'
+import { createServerClient, dataApiFromEnv } from '../src/dataApi.mjs'
 import { hashPassword } from '../src/passwordHash.mjs'
 import { ADVERTISER_PASSWORD_MIN_LENGTH, normalizeAdvertiserAccountInput } from '../src/advertiserAuth.mjs'
 import { stampAdvertiserPasswordChange } from '../src/sessionFreshness.mjs'
@@ -85,9 +85,8 @@ try {
   exitWithUsage(error.message)
 }
 
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: { autoRefreshToken: false, persistSession: false },
-})
+// The tables go where the server's do: DATA_API_URL when it is set (src/dataApi.mjs).
+const supabase = createServerClient({ supabaseUrl, serviceKey: supabaseServiceKey, dataApi: dataApiFromEnv(process.env) })
 
 const now = new Date().toISOString()
 const passwordHash = hashPassword(account.password)

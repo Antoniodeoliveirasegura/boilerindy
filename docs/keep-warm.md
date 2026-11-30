@@ -41,6 +41,10 @@ sleep, so most visits still hit a cold start.
    ingest, so the UptimeRobot monitor on `/api/health/db` (every 5 minutes)
    becomes what keeps it awake
    ([push-notifications.md](push-notifications.md#running-the-ticks-in-the-api-process)).
+   With `SCHEDULED_JOBS_IN_PROCESS` on as well and those two jobs paused,
+   nothing inside Supabase calls the API at all, and the timers of all four
+   run only while something else keeps it awake
+   ([scheduled-jobs-in-process.md](scheduled-jobs-in-process.md)).
 2. **GitHub workflow - backstop.** The schedule is now `2-59/5 * * * *`:
    every 5 minutes, offset from the top of the hour because GitHub documents
    that on-the-hour jobs are the first to be delayed. It only runs from `main`

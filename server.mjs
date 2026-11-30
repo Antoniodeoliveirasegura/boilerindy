@@ -32,7 +32,7 @@ process.on('unhandledRejection', (reason) => {
 
 import express from 'express'
 import session from 'express-session'
-import { createClient } from '@supabase/supabase-js'
+import { createServerClient, dataApiFromEnv, restBaseOf } from './src/dataApi.mjs'
 import { createClubDirectoryCache } from './src/boilerlinkClubs.mjs'
 import { loadVapidKeys } from './src/webPush.mjs'
 import { createApnsSender, loadApnsConfig } from './src/apnsLiveActivity.mjs'
@@ -63,6 +63,7 @@ import { createDiningPublicRouter, createDiningRouter } from './src/routes/dinin
 import { createCampusPublicRouter, createTransitReads } from './src/routes/campus.mjs'
 import { createPushPublicRouter, createPushRouter } from './src/routes/push.mjs'
 import { startPushTicks } from './src/pushTicks.mjs'
+import { startScheduledJobs } from './src/scheduledJobs.mjs'
 import { createBoardRouter } from './src/routes/board.mjs'
 import { createAssistantRouter } from './src/routes/assistant.mjs'
 import { createAnalyticsRouter } from './src/routes/analytics.mjs'
@@ -181,12 +182,20 @@ if (!supabaseUrl || !supabaseServiceKey) {
   process.exit(1)
 }
 
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
-})
+// The data API (src/dataApi.mjs, docs/data-api.md): with DATA_API_URL and
+// DATA_API_SERVICE_KEY both set, this client sends the tables and RPCs to that
+// PostgREST, while Auth and Storage stay on Supabase; with both unset,
+// everything goes to Supabase as before. One without the other stops the
+// boot here, so the data can never be split between two databases by a typo.
+let dataApi = null
+try {
+  dataApi = dataApiFromEnv(process.env)
+} catch (error) {
+  console.error(`ERROR: ${error.message}`)
+  process.exit(1)
+}
+
+const supabase = createServerClient({ supabaseUrl, serviceKey: supabaseServiceKey, dataApi })
 
 const sessionSecret = process.env.SESSION_SECRET || process.env.BETTER_AUTH_SECRET
 const supabaseAnonKey = process.env.SUPABASE_ANON_KEY
@@ -791,8 +800,11 @@ app.use(createAuthRouter({ supabase, requireAuth, getCurrentUser, getUserById, i
 // debug and Purdue auto-capture routes, and the hourly re-sync cron route
 // POST /api/internal/sources/resync are in src/routes/sources.mjs (issue
 // #191), with runScheduleSync and the host allowlist. warnFeedTransient and
-// warnCronTransient stay with the Sentry warnings and are handed in.
-app.use(createSourcesRouter({ supabase, requireAuth, isProduction, purdueLinkingEnabled, onboardingSummaryCache, warnFeedTransient, sourceSyncRateLimit, userWriteRateLimit, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, demoCalendarsEnabled, demoCalendarOrigins }))
+// warnCronTransient stay with the Sentry warnings and are handed in. The
+// router also carries the re-sync as sourcesRouter.runResync, which the listen
+// callback below puts on a timer with SCHEDULED_JOBS_IN_PROCESS on.
+const sourcesRouter = createSourcesRouter({ supabase, requireAuth, isProduction, purdueLinkingEnabled, onboardingSummaryCache, warnFeedTransient, sourceSyncRateLimit, userWriteRateLimit, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, demoCalendarsEnabled, demoCalendarOrigins })
+app.use(sourcesRouter)
 
 // ── Shared campus events (issue #30) ────────────────────────────────────────
 // The ingest cron route POST /api/internal/campus-events/ingest is in
@@ -807,9 +819,12 @@ app.use(createSourcesRouter({ supabase, requireAuth, isProduction, purdueLinking
 // step 49 has run a real run leaves them out with one log line.
 // CAMPUS_EVENTS_CLASSIFY (off by default; `shadow` stores the verdicts without
 // using them) with TYPESAFE_API_KEY asks Jev about each new or edited listing
-// (src/campusEventsClassify.mjs).
+// (src/campusEventsClassify.mjs). The router also carries the ingest as
+// campusEventsRouter.runIngest, which the listen callback below puts on a
+// timer with SCHEDULED_JOBS_IN_PROCESS on.
 const classifyCampusEvents = createCampusEventsClassifier({ apiKey: process.env.TYPESAFE_API_KEY, setting: process.env.CAMPUS_EVENTS_CLASSIFY })
-app.use(createCampusEventsRouter({ supabase, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, clubDirectoryCache, engageEnabled: engageSourcesFromSetting(process.env.CAMPUS_EVENTS_ENGAGE), downtownEnabled: envSwitch('CAMPUS_EVENTS_DOWNTOWN'), libraryEnabled: envSwitch('CAMPUS_EVENTS_LIBRARY'), classify: classifyCampusEvents }))
+const campusEventsRouter = createCampusEventsRouter({ supabase, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, clubDirectoryCache, engageEnabled: engageSourcesFromSetting(process.env.CAMPUS_EVENTS_ENGAGE), downtownEnabled: envSwitch('CAMPUS_EVENTS_DOWNTOWN'), libraryEnabled: envSwitch('CAMPUS_EVENTS_LIBRARY'), classify: classifyCampusEvents })
+app.use(campusEventsRouter)
 
 // ── The student's calendar, classes, tasks, grades, degree and schedule edits ──
 // GET /api/me/calendar, /calendar/categories, /classes and /events, the task
@@ -1173,7 +1188,7 @@ app.listen(port, host, async (err) => {
   }
   console.log(`BoilerIndy backend listening on ${publicBaseUrl}`)
   console.log(`Purdue link mode: ${purdueAuthMode}`)
-  console.log(`Database: Supabase`)
+  console.log(dataApi ? `Database: tables and RPCs at ${restBaseOf(dataApi.url)} (DATA_API_URL), Auth and Storage at Supabase` : 'Database: Supabase')
   const probe = await supabase.from('board_posts').select('id').limit(1)
   if (probe.error && isSchemaMissingError(probe.error)) {
     console.warn(
@@ -1223,4 +1238,9 @@ app.listen(port, host, async (err) => {
   // it is on and the log shows the line, pause the two pg_cron jobs
   // (docs/push-notifications.md#running-the-ticks-in-the-api-process).
   if (envSwitch('PUSH_TICKS_IN_PROCESS')) startPushTicks({ ticks: pushRouter.pushTicks })
+  // The source re-sync and the campus events ingest on this process's own
+  // timers, at their pg_cron slots, instead of pg_cron's POSTs through pg_net
+  // (src/scheduledJobs.mjs). Off by default; once it is on and the log shows
+  // the line, pause the two pg_cron jobs (docs/scheduled-jobs-in-process.md).
+  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest })
 })
