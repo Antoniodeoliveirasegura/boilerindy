@@ -6,7 +6,9 @@ found item, a guide recommendation, a study group, a marketplace listing, or
 another user. Every report lands in one admin queue at `/admin/reports`, where
 an admin opens the content, takes it down if it breaks the rules, and resolves
 or dismisses the report. The Terms promise human moderation; the working
-expectation is that every open report is looked at within 24 hours. Anything
+expectation is that every open report is looked at within 24 hours, and each
+new report emails the abuse inbox so that does not rest on someone remembering
+to open the queue (see [New report alerts](#new-report-alerts)). Anything
 urgent, or anything the app cannot express, goes to `abuse@boilerindy.app`
 (the Support page, `/support`, says so).
 
@@ -31,7 +33,8 @@ server, with the service-role key, reads or writes them.
   report outlives a purged target. `reason` is one of the reasons below,
   `details` free text up to 500 characters, `status` one of `open`, `resolved`,
   `dismissed`, and `resolved_at` and `resolved_by` record who closed it and
-  when.
+  when. A closed report is deleted 12 months after that, an open one never
+  (see [What the Privacy page says](#what-the-privacy-page-says)).
 - `blocked_users`: one row per block (`blocker_id`, `blocked_id`,
   `created_at`), primary key on the pair and no self-block. The server applies
   each row in both directions (see [Blocking users](#blocking-users)).
@@ -90,6 +93,10 @@ The one report route for every surface. Signed in; limited by `report`
 No answer names the author of anything, so reporting an anonymous board post
 reveals nothing about who wrote it.
 
+A new report (never a duplicate) also raises the alert email described under
+[New report alerts](#new-report-alerts), after the answer has gone out. The email
+never changes the answer.
+
 ## Marketplace listings
 
 A listing has its own report route from before #192, `POST
@@ -103,7 +110,11 @@ which writes both tables:
   automatic hide: at three distinct reporters the listing is hidden until an
   admin un-hides it or takes it down from Deleted content, "Hidden listings"
   (#204). A second report by the same student is a duplicate and is not
-  counted.
+  counted. A row older than 12 months is deleted (see [What the Privacy page
+  says](#what-the-privacy-page-says)), so the three reporters have to fall
+  within a year; a listing that was already hidden stays hidden, and the
+  "Hidden after N reports" count the seller and the admin see falls with the
+  rows.
 - `content_reports` (`target_type` `marketplace`), which puts the report in
   the queue. A duplicate queue row is ignored (an un-hide clears
   `marketplace_reports`, not the queue), and so is a missing table before
@@ -166,6 +177,69 @@ details, who reported it and how long ago; one older than a day is marked.
 
 There is no admin block: an admin's tools are the takedown and the queue.
 
+## New report alerts
+
+Each new report emails `abuse@boilerindy.app`, the address the Support page and
+the Terms publish for reports, so the 24 hour look at `/admin/reports` does not
+depend on someone remembering to open it. It is the timely response App Store
+Guideline 1.2 asks of an app with user generated content. The code is
+`src/reportAlerts.mjs`; the message is `contentReportAlertEmail` in
+`src/email.mjs`.
+
+**When.** After `POST /api/reports`, or the marketplace's own `POST
+/api/marketplace/:id/report`, has saved a report and answered. A duplicate
+(`{ "ok": true, "duplicate": true }`), a refusal, a missing target and a failed
+save send nothing.
+
+**What the message holds.** The target type as the queue names it (Board post,
+User, and so on), the reason, the reporter's note folded to one line and cut to
+200 characters, and a button to `/admin/reports` on `CLIENT_APP_URL`. Nothing
+else: not the reporter's name, email or id, not the author, not the content. A
+forwarded copy shows nothing the queue would not show an admin. The note is
+escaped, so it cannot add markup or HTML links to the message (a mail client may
+still make a plain web address in it clickable, so treat one the way you would in
+the queue). The Privacy page says the same in the Resend line of "Who we share
+data with" (`boilerindy-react/src/pages/Privacy.tsx`, pinned by `Privacy.test.tsx`),
+so whatever this message gains, change that sentence and the page's date with it.
+
+**Best effort.** The route answers first and never waits for the email. When
+the send fails, it is logged as `[report-alert] could not send the new-report
+email: ...` (a `console.error`, which Sentry picks up). When Resend is not
+configured, `sendEmail` logs its usual `[email] ... skipping email` warning
+instead. A hung request or a thrown error is the same. In every case the report
+stays saved and the answer is unchanged. A failed send is not retried: the
+queue still lists the report, and the next alert says how many arrived.
+
+**Volume.** Resend's free plan allows 100 emails a UTC day, and the sign-in
+codes share that quota (`login-code-mail` in [RATE_LIMITS.md](RATE_LIMITS.md)
+caps them per account for the same reason), so a flood of reports must not
+become a flood of mail. The alerts are spaced out in process:
+
+- The first report after a quiet spell is mailed at once.
+- Reports that arrive during the next 5 minutes wait, and go out together as
+  one follow-up with the count, listing the first five.
+- While reports keep arriving, the gap before the next message doubles: 5, 10,
+  20, 40, then 60 minutes at most. A gap that ends with nothing waiting resets
+  the next one to 5 minutes.
+- A failed or skipped send still uses up its gap, so a failing provider is not
+  hit by every report.
+
+A report every minute for a whole day therefore sends 27 emails (at minutes 0,
+5, 15, 35, 75, then hourly) and still announces every report, where a flat 5
+minute gap would send 288. The limits on reports themselves (`report`, 20 an
+hour per student; `board-write` for the marketplace route) are separate. The
+state is in memory, per API instance: a restart starts afresh, and a follow-up
+still waiting for its gap to end is lost with the process, while the report is
+not.
+
+**Setting it up.** Nothing to add on Render. The alerts use the
+`RESEND_API_KEY` and `RESEND_FROM` that the sign-in codes already need, are sent
+from `RESEND_FROM` with replies going to `MAIL_REPLY_TO`, and link through
+`CLIENT_APP_URL`. The inbox is fixed in code (`REPORT_ALERT_INBOX`), so
+`abuse@boilerindy.app` has to stay a live Cloudflare email route. There is no
+switch; the cap above is the limit, and Cloudflare's routing or a mail filter
+is the way to redirect or mute it.
+
 ## Blocking users
 
 A block works both ways. Once either student blocks the other, neither sees
@@ -225,6 +299,54 @@ Before step 38 runs the set is empty, so every list works as before. Any other
 failure to read it fails the list rather than show a blocked user's content;
 lost and found answers its empty `unavailable` list. A post's `replyCount`
 still counts replies from blocked users, whose text the thread leaves out.
+
+## What the Privacy page says
+
+The "Reports and blocking" section of the Privacy policy
+(`boilerindy-react/src/pages/Privacy.tsx`, pinned by `Privacy.test.tsx`) and the
+Delete account page (`boilerindy-react/src/pages/DeleteAccount.tsx`, pinned by
+`DeleteAccount.test.tsx`) make promises that only this code can keep, so change
+them together. The ones that
+live in the schema and the routes are pinned by `test/reportsPrivacy.test.mjs`,
+and the retention window by `test/retentionJobs.test.mjs`; each fails when one
+stops being true:
+
+- **What a report stores.** The target type and id, the reason, the note (up to
+  500 characters), the time and the reporter's account, in `content_reports`; a
+  listing report is also written to `marketplace_reports`, which drives the
+  automatic hide.
+- **Who reads it.** Admins only. The queue at `/admin/reports` shows the
+  reporter's display name; the alert email (see [New report
+  alerts](#new-report-alerts)) holds the type, the reason and the note and
+  nothing else. No route a student can call returns who filed a report: the
+  owner of a hidden listing is shown a count (`reportCount`), not reasons,
+  notes or reporters.
+- **How long a report is kept.** An open report stays until an admin resolves
+  or dismisses it, and a closed one is deleted 12 months later by the
+  `boilerindy-retention-content-reports` job in `db/supabase-retention.sql`
+  (README "Database setup" step 51, daily; it counts from `resolved_at` and
+  never touches an open report). The counter behind a listing's automatic hide
+  goes at 12 months too (`boilerindy-retention-marketplace-reports`), since it
+  holds the same reporter and note. No server code deletes a report. A report
+  also goes with the account that filed it (`reporter_id` is `ON DELETE
+  CASCADE` on both tables) and outlives the content it was about (`target_id`
+  has no foreign key).
+- **Blocks.** A block goes when its owner unblocks (`DELETE
+  /api/me/blocks/:userId`) and when either account is deleted (both columns of
+  `blocked_users` cascade). Nothing tells the blocked student.
+- **On account deletion.** The Delete account page lists the reports a student
+  filed and the students they blocked among what goes (both cascade from
+  `users`), and names a report filed about the deleted account or its posts as
+  the one thing that stays, until an admin closes it and for 12 months after
+  (`target_id` has no foreign key, so deleting the account does not reach it).
+
+To change how long reports are kept, change the interval in both jobs, the
+"12 months" in the Privacy sentence and in the Delete account page's "What we
+keep" with their pins in `test/retentionJobs.test.mjs`, the word in the
+retention bullet above, and the Privacy page's "Last updated" date.
+Re-run `db/supabase-retention.sql` in the SQL Editor afterwards: the jobs are
+not applied by a deploy, and a job that is not scheduled deletes nothing, so
+the policy would promise a deletion that never happens.
 
 ## What a client needs to call
 

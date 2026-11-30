@@ -10,7 +10,10 @@ import { selectLiveRows } from '../moderation.mjs'
 // and nobody can report their own content. A marketplace listing goes through
 // recordListingReport, which also counts it toward the automatic hide (#204).
 // The answers never say who wrote the content, so reporting an anonymous board
-// post reveals nothing about its author.
+// post reveals nothing about its author. A new report (never a duplicate) also
+// raises an email to the abuse inbox through reportAlerts, after the answer and
+// without waiting for it, so a failed or missing mailer changes nothing the
+// student sees (src/reportAlerts.mjs).
 
 // The reported row, live rows only where the table soft-deletes (study groups
 // read without the filter until their deleted_at migration runs).
@@ -33,8 +36,9 @@ function loadTarget(supabase, target, targetId) {
  * @param {object}   deps.supabase        the Supabase client
  * @param {Function} deps.requireAuth     loads req.currentUser or answers 401
  * @param {Function} deps.reportRateLimit the `report` limiter (20 an hour)
+ * @param {{ notify: Function }} [deps.reportAlerts] createReportAlerts(...) from server.mjs; none sends nothing
  */
-export function createReportsRouter({ supabase, requireAuth, reportRateLimit }) {
+export function createReportsRouter({ supabase, requireAuth, reportRateLimit, reportAlerts = null }) {
   const router = express.Router()
 
   router.post('/api/reports', reportRateLimit, requireAuth, async (req, res) => {
@@ -55,7 +59,9 @@ export function createReportsRouter({ supabase, requireAuth, reportRateLimit }) 
       const now = new Date().toISOString()
       if (targetType === 'marketplace') {
         const { duplicate } = await recordListingReport(supabase, { listingId: targetId, reporterId: userId, reason, details, now })
-        return res.json(duplicate ? { ok: true, duplicate: true } : { ok: true })
+        res.json(duplicate ? { ok: true, duplicate: true } : { ok: true })
+        if (!duplicate) reportAlerts?.notify({ targetType, reason, details })
+        return
       }
       const { error } = await supabase.from('content_reports').insert({
         target_type: targetType,
@@ -70,6 +76,7 @@ export function createReportsRouter({ supabase, requireAuth, reportRateLimit }) 
       if (error?.code === '23505') return res.json({ ok: true, duplicate: true })
       if (error) throw error
       res.json({ ok: true })
+      reportAlerts?.notify({ targetType, reason, details })
     } catch (e) {
       return respondDbError(res, e, DB_FEATURES.content_reports)
     }

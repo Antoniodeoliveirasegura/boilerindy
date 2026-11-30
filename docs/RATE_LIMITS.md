@@ -61,6 +61,13 @@ a route the server does not serve, so it cannot drift from the code again (#201)
 | `ai-board` | `POST /api/board/ai-suggestions` | 30 | 1 hour | user, falls back to IP |
 | `ai-board-tags` (a `createRateWindow`, not a middleware: the auto-tagger inside `POST /api/board/posts` skips its inference call over the limit, and the post is saved untagged) | `POST /api/board/posts` | 30 | 1 hour | user |
 
+The new-report alert email (`src/reportAlerts.mjs`) is not a bucket and has no
+`RATE_LIMIT_*` setting. It spaces itself out in process, because Resend's free
+daily quota is shared with the sign-in codes: the first report is mailed at once,
+then the gap starts at 5 minutes and doubles to an hour while reports keep
+arriving, so a flood sends about 27 emails a day. See
+[moderation.md](moderation.md#new-report-alerts).
+
 Read-only endpoints (`GET /api/...`) are generally not limited: they are
 session-gated, cheap, and limiting them would hurt normal navigation. Two
 exceptions: the session-free upstream proxies (dining, transit, parking), the

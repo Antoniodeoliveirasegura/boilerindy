@@ -2,8 +2,9 @@
 // fetch. Disabled-safe: when RESEND_API_KEY / RESEND_FROM are unset the send is
 // skipped and the caller logs the link or code to the server console, so
 // local/dev works without an email provider (mirrors the Sentry "disabled
-// without DSN" wiring in server.mjs). Used for the advertiser password reset
-// and the Purdue email verification codes (issue #181).
+// without DSN" wiring in server.mjs). Used for the advertiser password reset,
+// the Purdue email verification codes (issue #181), the two-step sign-in codes
+// and the new-report alerts to the moderators (src/reportAlerts.mjs).
 //
 // CAN-SPAM (issue #116): `sendEmail` is for TRANSACTIONAL messages only -
 // password resets and the like. Those need only accurate routing (a real
@@ -205,6 +206,88 @@ export function signInCodeEmail({ code }) {
       </td></tr>
       <tr><td style="padding:20px 32px;border-top:1px solid #f4f4f5;">
         <p style="margin:0;font-size:12px;line-height:1.5;color:#a1a1aa;">If this wasn't you, someone may know your password: change it in Settings.</p>
+      </td></tr>
+    </table>
+    <p style="margin:16px 0 0;font-size:11px;color:#a1a1aa;">BoilerIndy</p>
+  </td></tr>
+</table>`.trim()
+  return { subject, html }
+}
+
+/** The reporter's note is cut to this many characters in the alert; the queue shows all 500. */
+export const REPORT_ALERT_NOTE_CHARS = 200
+
+// One line of free text for a message body: whitespace folded, then cut on a
+// character boundary (not mid surrogate pair) with "..." marking the cut.
+function shortNote(value, limit = REPORT_ALERT_NOTE_CHARS) {
+  const chars = [...String(value ?? '').replace(/\s+/g, ' ').trim()]
+  return chars.length > limit ? `${chars.slice(0, limit - 3).join('')}...` : chars.join('')
+}
+
+/**
+ * The heads-up the moderators get when students report something (issue #192,
+ * built and throttled by src/reportAlerts.mjs). Pure: returns the subject and
+ * HTML body. Each report shows what was reported, the reason and the reporter's
+ * note cut short, and the one link opens the admin queue. It never names the
+ * reporter or the author and never quotes the content, so a forwarded copy
+ * shows nothing the queue does not. Internal mail to the team's own inbox, so
+ * no CAN-SPAM footer.
+ *
+ * @param {{ reports: Array<{ targetLabel: string, reasonLabel: string, note?: string }>,
+ *   total?: number, queueUrl: string }} input `reports` is what to list (a few,
+ *   oldest first); `total` is how many new reports the message stands for, more
+ *   than `reports.length` when only the first few are listed
+ */
+export function contentReportAlertEmail({ reports = [], total, queueUrl }) {
+  const count = Math.max(1, Number(total) || 0, reports.length)
+  const first = reports[0]
+  const subject = (
+    count === 1
+      ? `New BoilerIndy report${first ? `: ${first.targetLabel}, ${first.reasonLabel}` : ''}`
+      : `${count} new BoilerIndy reports to review`
+  ).replace(/\s+/g, ' ')
+  const heading = count === 1 ? `A ${String(first?.targetLabel ?? 'post').toLowerCase()} was reported` : `${count} new reports`
+  const lead =
+    count === 1
+      ? 'Open the report queue to read it, then take it down, resolve it or dismiss it.'
+      : `They came in since the last alert. ${
+          reports.length < count ? `The first ${reports.length} are listed here, and the queue has the rest.` : 'They are listed here.'
+        }`
+  const safeUrl = escapeHtml(queueUrl)
+  const rows = reports
+    .map((report) => {
+      const note = shortNote(report.note)
+      return `
+        <tr><td style="padding:14px 0;border-top:1px solid #f4f4f5;">
+          <p style="margin:0;font-size:15px;font-weight:600;color:#18181b;">${escapeHtml(report.targetLabel)}</p>
+          <p style="margin:4px 0 0;font-size:14px;line-height:1.5;color:#52525b;">Reason: ${escapeHtml(report.reasonLabel)}</p>
+          <p style="margin:4px 0 0;font-size:14px;line-height:1.5;color:#52525b;overflow-wrap:anywhere;word-break:break-word;">${note ? `Note: ${escapeHtml(note)}` : 'No note.'}</p>
+        </td></tr>`
+    })
+    .join('')
+  const html = `
+<table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#f4f4f5;padding:32px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <tr><td align="center">
+    <table width="480" cellpadding="0" cellspacing="0" role="presentation" style="background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e4e4e7;">
+      <tr><td style="background:#000000;padding:24px 32px;">
+        <span style="color:#D4A84B;font-size:22px;font-weight:700;letter-spacing:-0.5px;">Boiler<span style="color:#ffffff;">Indy</span></span>
+        <span style="color:#a1a1aa;font-size:12px;margin-left:8px;">Moderation</span>
+      </td></tr>
+      <tr><td style="padding:32px;">
+        <h1 style="margin:0 0 12px;font-size:20px;color:#18181b;">${escapeHtml(heading)}</h1>
+        <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#52525b;">${escapeHtml(lead)}</p>
+        <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="margin:0 0 24px;">${rows}
+        </table>
+        <table cellpadding="0" cellspacing="0" role="presentation"><tr>
+          <td style="border-radius:8px;background:#D4A84B;">
+            <a href="${safeUrl}" style="display:inline-block;padding:13px 28px;font-size:15px;font-weight:600;color:#000000;text-decoration:none;border-radius:8px;">Open the report queue</a>
+          </td>
+        </tr></table>
+        <p style="margin:24px 0 0;font-size:13px;line-height:1.6;color:#71717a;">If the button doesn't work, paste this link into your browser:</p>
+        <p style="margin:6px 0 0;font-size:12px;word-break:break-all;color:#a1a1aa;">${safeUrl}</p>
+      </td></tr>
+      <tr><td style="padding:20px 32px;border-top:1px solid #f4f4f5;">
+        <p style="margin:0;font-size:12px;line-height:1.5;color:#a1a1aa;">Every open report should get a look within 24 hours. Alerts are spaced out so a burst of reports does not fill this inbox; the queue always lists every report.</p>
       </td></tr>
     </table>
     <p style="margin:16px 0 0;font-size:11px;color:#a1a1aa;">BoilerIndy</p>

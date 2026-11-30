@@ -92,6 +92,7 @@ import { normalizeEmail } from './src/userFields.mjs'
 import { isSessionStale } from './src/sessionFreshness.mjs'
 import { hasPendingSignIn, pendingSignInSubject } from './src/twoFactor.mjs'
 import { isEmailConfigured, sendAdvertiserPasswordResetEmail, sendEmail } from './src/email.mjs'
+import { createReportAlerts } from './src/reportAlerts.mjs'
 import { apiNotFound } from './src/apiNotFound.mjs'
 import { createDatabaseOutageHandler, createFinalErrorHandler } from './src/finalErrorHandler.mjs'
 import { configureDatabaseOutageLog } from './src/databaseUnavailable.mjs'
@@ -848,7 +849,12 @@ app.use(createLayoutsRouter({ supabase, requireAuth, userWriteRateLimit }))
 // surface students post to, feeding the admin queue below. The block routes
 // (/api/me/blocks*) live in src/routes/blocks.mjs; every list of other
 // students' content leaves blocked users out through src/blocks.mjs.
-app.use(createReportsRouter({ supabase, requireAuth, reportRateLimit }))
+// Each new report also emails the abuse inbox (src/reportAlerts.mjs: best
+// effort, spaced out, nothing to configure beyond the RESEND_* email already
+// uses). Built before the two routers that file reports, POST /api/reports here
+// and POST /api/marketplace/:id/report with the marketplace routes below.
+const reportAlerts = createReportAlerts({ sendEmail, queueUrl: `${clientAppUrl}/admin/reports` })
+app.use(createReportsRouter({ supabase, requireAuth, reportRateLimit, reportAlerts }))
 app.use(createBlocksRouter({ supabase, requireAuth, userWriteRateLimit }))
 
 // ── Purdue email-code verification (issue #181) ─────────────────────────────
@@ -1080,7 +1086,7 @@ app.use(createDealsRouter({ supabase, requireAuth, requireAdmin, isUserAdmin, us
 // MARKETPLACE_PHOTO_REVIEW (issue #504).
 // ============================================================
 const marketplacePhotos = createMarketplacePhotos({ supabase, secret: sessionSecret })
-app.use(createMarketplaceRouter({ supabase, requireAuth, isUserAdmin, marketplacePhotos, marketplacePhotoRateLimit, marketplaceReadRateLimit, boardWriteRateLimit, userWriteRateLimit, photoReview: marketplacePhotoReview }))
+app.use(createMarketplaceRouter({ supabase, requireAuth, isUserAdmin, marketplacePhotos, marketplacePhotoRateLimit, marketplaceReadRateLimit, boardWriteRateLimit, userWriteRateLimit, photoReview: marketplacePhotoReview, reportAlerts }))
 
 // ============================================================
 // Friend Matching (issue #17) - students who share courses, in

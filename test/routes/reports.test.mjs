@@ -3,17 +3,21 @@ import assert from 'node:assert/strict'
 import express from 'express'
 import { createReportsRouter } from '../../src/routes/reports.mjs'
 import { REPORT_TARGETS } from '../../src/contentReports.mjs'
+import { createReportAlerts } from '../../src/reportAlerts.mjs'
 import { fakeSupabase, hasCall, operation } from './fakeSupabase.mjs'
 
 // Issue #192: POST /api/reports, one route for every surface students post
 // to, booted on a small app with a fake session, a recording limiter and a
-// recording database.
+// recording database. The new-report alert to the abuse inbox is handed in
+// the way server.mjs does (src/reportAlerts.mjs): a recording stand-in where a
+// test asks what the route told it, the real one with a failing mailer where
+// a test asks what a failure does to the answer.
 
 const ME = { id: '11111111-1111-4111-8111-111111111111', email: 'me@purdue.edu' }
 const AUTHOR = '22222222-2222-4222-8222-222222222222'
 const TARGET = '66666666-6666-4666-8666-666666666666'
 
-async function withApp({ user = ME, handlers = {} } = {}, run) {
+async function withApp({ user = ME, handlers = {}, reportAlerts } = {}, run) {
   const supabase = fakeSupabase({ content_reports: () => ({ data: null, error: null }), ...handlers })
   const limiterHits = []
   const app = express()
@@ -21,6 +25,8 @@ async function withApp({ user = ME, handlers = {} } = {}, run) {
   app.use(
     createReportsRouter({
       supabase,
+      // Left out unless a test sets it, as the router's own default is no alerts.
+      ...(reportAlerts ? { reportAlerts } : {}),
       requireAuth: (req, res, next) => {
         if (!user) return res.status(401).json({ error: { message: 'You must sign in to access this resource.', status: 401 } })
         req.currentUser = user
@@ -208,4 +214,95 @@ test('a missing table answers 503 content_reports_schema_missing, any other fail
     assert.equal(answer.status, 500)
     assert.deepEqual(answer.body, { error: { message: 'Could not send the report. Please try again.', status: 500 } })
   })
+})
+
+// What the route tells the alerter (src/reportAlerts.mjs), recorded.
+function recordingAlerts() {
+  const calls = []
+  return { calls, notify: (report) => calls.push(report) }
+}
+
+test('a new report tells the alerter its type, reason and trimmed note, and nothing about who is involved', async () => {
+  const reportAlerts = recordingAlerts()
+  await withApp({ handlers: tablesWith(), reportAlerts }, async ({ report }) => {
+    const answer = await report({ targetType: 'board_reply', targetId: TARGET, reason: 'harassment', details: '  keeps naming me  ' })
+    assert.deepEqual(answer.body, { ok: true })
+    assert.deepEqual(reportAlerts.calls, [{ targetType: 'board_reply', reason: 'harassment', details: 'keeps naming me' }])
+    const told = JSON.stringify(reportAlerts.calls)
+    for (const [what, value] of [['the reporter', ME.id], ['the reporter email', ME.email], ['the author', AUTHOR], ['the target id', TARGET]]) {
+      assert.ok(!told.includes(value), `the alert does not carry ${what}`)
+    }
+  })
+})
+
+test('a duplicate, a refusal, a missing target and a failed save raise no alert', async (t) => {
+  t.mock.method(console, 'error', () => {})
+  const reportAlerts = recordingAlerts()
+  let saveError = { code: '23505', message: 'duplicate key value' }
+  const handlers = { ...tablesWith(), content_reports: () => ({ data: null, error: saveError }) }
+  await withApp({ handlers, reportAlerts }, async ({ report }) => {
+    assert.deepEqual((await report({ targetType: 'guide', targetId: TARGET, reason: 'spam' })).body, { ok: true, duplicate: true })
+    saveError = { code: '23514', message: 'check constraint' }
+    assert.equal((await report({ targetType: 'guide', targetId: TARGET, reason: 'spam' })).status, 500, 'a failed save')
+    assert.equal((await report({ targetType: 'guide', targetId: TARGET })).status, 400, 'no reason')
+    assert.equal((await report({ targetType: 'user', targetId: ME.id, reason: 'spam' })).status, 400, 'yourself')
+  })
+  await withApp({ handlers: tablesWith(() => null), reportAlerts }, async ({ report }) => {
+    assert.equal((await report({ targetType: 'guide', targetId: TARGET, reason: 'spam' })).status, 404, 'a missing target')
+  })
+  await withApp({ handlers: tablesWith((config) => ({ id: TARGET, [config.authorColumn]: ME.id })), reportAlerts }, async ({ report }) => {
+    assert.equal((await report({ targetType: 'guide', targetId: TARGET, reason: 'spam' })).status, 400, 'your own content')
+  })
+  await withApp({ user: null, handlers: tablesWith(), reportAlerts }, async ({ report }) => {
+    assert.equal((await report({ targetType: 'guide', targetId: TARGET, reason: 'spam' })).status, 401, 'signed out')
+  })
+  assert.deepEqual(reportAlerts.calls, [])
+})
+
+test('a listing reported through POST /api/reports alerts once, and its duplicate does not', async () => {
+  let duplicate = false
+  const reportAlerts = recordingAlerts()
+  const handlers = {
+    marketplace_listings: (chain) => (operation(chain) === 'update' ? { data: null, error: null } : { data: { id: TARGET, user_id: AUTHOR }, error: null }),
+    marketplace_reports: (chain) =>
+      operation(chain) === 'insert' ? { data: null, error: duplicate ? { code: '23505', message: 'duplicate key value' } : null } : { count: 1, error: null },
+  }
+  await withApp({ handlers, reportAlerts }, async ({ report }) => {
+    assert.deepEqual((await report({ targetType: 'marketplace', targetId: TARGET, reason: 'scam', details: 'asked for a deposit' })).body, { ok: true })
+    assert.deepEqual(reportAlerts.calls, [{ targetType: 'marketplace', reason: 'scam', details: 'asked for a deposit' }])
+
+    duplicate = true
+    assert.deepEqual((await report({ targetType: 'marketplace', targetId: TARGET, reason: 'spam' })).body, { ok: true, duplicate: true })
+    assert.equal(reportAlerts.calls.length, 1)
+  })
+})
+
+test('a mailer that fails, throws, hangs or is not configured never changes the answer', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {})
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+  const mailers = {
+    'Resend refuses': async () => {
+      throw new Error('Resend send failed (429): daily_quota_exceeded')
+    },
+    'the mailer throws at once': () => {
+      throw new Error('threw before it returned a promise')
+    },
+    'the mailer never answers': () => new Promise(() => {}),
+    'Resend is not configured': async () => ({ sent: false, skipped: true }),
+  }
+  for (const [name, sendEmail] of Object.entries(mailers)) {
+    const reportAlerts = createReportAlerts({ sendEmail, queueUrl: 'https://www.boilerindy.app/admin/reports', setTimer: () => ({ unref() {} }) })
+    await withApp({ handlers: tablesWith(), reportAlerts }, async ({ report, supabase }) => {
+      const answer = await report({ targetType: 'study_group', targetId: TARGET, reason: 'prohibited', details: 'x' })
+      assert.equal(answer.status, 200, name)
+      assert.deepEqual(answer.body, { ok: true }, name)
+      assert.equal(supabase.queriesOf('content_reports').length, 1, `${name}: the report is saved`)
+    })
+  }
+  await settle()
+  assert.deepEqual(
+    errors.mock.calls.map((call) => String(call.arguments[0])),
+    Array(2).fill('[report-alert] could not send the new-report email:'),
+    'the refusal and the throw were logged; a hang and a skip are not errors',
+  )
 })

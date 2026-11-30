@@ -226,6 +226,69 @@ describe('Privacy marketplace photos', () => {
   })
 })
 
+// Report alerts (docs/moderation.md, src/reportAlerts.mjs) - each new report
+// emails the moderators through Resend, so the policy's Resend line names that
+// mail and says it never names who reported the content or who wrote it.
+describe('Privacy report alerts (Resend)', () => {
+  test('the Resend line names the moderator alert and says it never names who reported it', () => {
+    renderAt('/privacy')
+    const section = screen.getByRole('heading', { name: 'Who we share data with' }).closest('section') as HTMLElement
+    const providers = (section.textContent || '').replace(/\s+/g, ' ')
+    expect(providers).toContain('Resend (email delivery: the one-time sign-in code, the code that verifies a Purdue email, advertiser account mail, and the alert our moderators get when something is reported')
+    expect(providers).toContain("which holds the kind of content, the reason and the reporter's note, never who reported it or who wrote it)")
+  })
+})
+
+// Reports and blocking (docs/moderation.md, "What the Privacy page says") - the
+// policy says what a report and a block store, who reads a report, and how long
+// each is kept. The database facts it states are pinned by
+// test/reportsPrivacy.test.mjs.
+describe('Privacy reports and blocking', () => {
+  const text = (heading: string) => {
+    const section = screen.getByRole('heading', { name: heading }).closest('section') as HTMLElement
+    return (section.textContent || '').replace(/\s+/g, ' ')
+  }
+
+  test('sits after Things you post, and How long we keep data points to it', () => {
+    renderAt('/privacy')
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+    expect(headings.indexOf('Reports and blocking')).toBe(headings.indexOf('Things you post') + 1)
+    expect(text('How long we keep data')).toContain('How long we keep reports and blocks is described under Reports and blocking.')
+  })
+
+  test('says what a report stores and that only administrators read it', () => {
+    renderAt('/privacy')
+    const reports = text('Reports and blocking')
+    expect(reports).toContain(
+      'we store what you reported, the reason you picked, your note if you wrote one (up to 500 characters), the time, and the account that filed the report.',
+    )
+    expect(reports).toContain('Only BoilerIndy administrators can read reports.')
+    expect(reports).toContain('with the name on the account that filed it')
+    expect(reports).toContain(
+      'sends an email to our abuse inbox that holds only the kind of content, the reason and your note, never who filed it or who wrote the content.',
+    )
+  })
+
+  test('says the person reported is never told who filed the report', () => {
+    renderAt('/privacy')
+    expect(text('Reports and blocking')).toContain('We never tell the person you reported who filed the report.')
+  })
+
+  test('says how long a report is kept and what else deletes it, and when a block goes', () => {
+    renderAt('/privacy')
+    const reports = text('Reports and blocking')
+    expect(reports).toContain(
+      'A report stays in the queue until an administrator marks it resolved or dismissed, and is deleted 12 months after that, so we can see how often something was reported.',
+    )
+    expect(reports).toContain(
+      'It is also deleted with the account that filed it, and removing the content it was about does not delete it.',
+    )
+    expect(reports).toContain(
+      "If you block a student, we store the block with your account so the two of you stop seeing each other's posts and matches. We do not tell them, and the block is deleted when you unblock them or when either account is deleted.",
+    )
+  })
+})
+
 // boilerindy-app PR #170 - the app sends Expo's EAS Observe its launch and
 // screen timings, device state and crash reports, so the policy says what goes,
 // that the account never does, that the analytics switch does not stop it, and
