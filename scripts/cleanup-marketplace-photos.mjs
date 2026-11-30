@@ -11,7 +11,7 @@
 // deleting; add --yes to skip the prompt (required when stdin is not a terminal).
 
 import 'dotenv/config'
-import { createClient } from '@supabase/supabase-js'
+import { createServerClient, dataApiFromEnv } from '../src/dataApi.mjs'
 import { cleanupMarketplacePhotos } from '../src/marketplacePhotos.mjs'
 import { confirmWriteTarget } from './lib/confirmTarget.mjs'
 
@@ -23,8 +23,14 @@ if (apply) {
   })
 }
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
-  auth: { persistSession: false, autoRefreshToken: false },
+// The photos are in Supabase Storage, but the listings that keep a photo are
+// read where the server reads them: DATA_API_URL when it is set
+// (src/dataApi.mjs). A stale copy of the listings would make a new listing's
+// photos look orphaned.
+const supabase = createServerClient({
+  supabaseUrl: process.env.SUPABASE_URL,
+  serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  dataApi: dataApiFromEnv(process.env),
 })
 try {
   const result = await cleanupMarketplacePhotos(supabase, { dryRun: !apply })

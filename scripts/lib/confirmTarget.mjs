@@ -55,6 +55,10 @@ export async function confirmWriteTarget({
   if (!host) return refuse('ERROR: SUPABASE_URL is missing or not a valid URL; nothing was written.')
 
   stdout.write(`Target Supabase project: ${host}\n`)
+  // With a data API set (src/dataApi.mjs), the scripts' table reads and writes
+  // go there instead, so the operator sees that host too.
+  const dataHost = supabaseHost(env.DATA_API_URL)
+  if (dataHost) stdout.write(`Tables and RPCs go to the data API: ${dataHost} (DATA_API_URL)\n`)
   if (action) stdout.write(`Action: ${action}\n`)
   if (yes === true) return true
 

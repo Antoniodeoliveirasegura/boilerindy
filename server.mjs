@@ -32,7 +32,7 @@ process.on('unhandledRejection', (reason) => {
 
 import express from 'express'
 import session from 'express-session'
-import { createClient } from '@supabase/supabase-js'
+import { createServerClient, dataApiFromEnv, restBaseOf } from './src/dataApi.mjs'
 import { createClubDirectoryCache } from './src/boilerlinkClubs.mjs'
 import { loadVapidKeys } from './src/webPush.mjs'
 import { createApnsSender, loadApnsConfig } from './src/apnsLiveActivity.mjs'
@@ -182,12 +182,20 @@ if (!supabaseUrl || !supabaseServiceKey) {
   process.exit(1)
 }
 
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
-})
+// The data API (src/dataApi.mjs, docs/data-api.md): with DATA_API_URL and
+// DATA_API_SERVICE_KEY both set, this client sends the tables and RPCs to that
+// PostgREST, while Auth and Storage stay on Supabase; with both unset,
+// everything goes to Supabase as before. One without the other stops the
+// boot here, so the data can never be split between two databases by a typo.
+let dataApi = null
+try {
+  dataApi = dataApiFromEnv(process.env)
+} catch (error) {
+  console.error(`ERROR: ${error.message}`)
+  process.exit(1)
+}
+
+const supabase = createServerClient({ supabaseUrl, serviceKey: supabaseServiceKey, dataApi })
 
 const sessionSecret = process.env.SESSION_SECRET || process.env.BETTER_AUTH_SECRET
 const supabaseAnonKey = process.env.SUPABASE_ANON_KEY
@@ -1180,7 +1188,7 @@ app.listen(port, host, async (err) => {
   }
   console.log(`BoilerIndy backend listening on ${publicBaseUrl}`)
   console.log(`Purdue link mode: ${purdueAuthMode}`)
-  console.log(`Database: Supabase`)
+  console.log(dataApi ? `Database: tables and RPCs at ${restBaseOf(dataApi.url)} (DATA_API_URL), Auth and Storage at Supabase` : 'Database: Supabase')
   const probe = await supabase.from('board_posts').select('id').limit(1)
   if (probe.error && isSchemaMissingError(probe.error)) {
     console.warn(
