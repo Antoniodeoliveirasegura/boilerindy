@@ -23,8 +23,9 @@ ingest on its own timer, always a real run, which needs no token
    other, a page at a time with a second between pages (Purdue's robots.txt
    asks for that delay; every source gets it). A page that fails transiently is
    retried once after 1.5 s. A source that still fails, or answers something
-   that is not its JSON (or not a calendar file), is reported in the summary
-   and the run goes on with the others.
+   that is not its JSON (or not a calendar file), is reported in the summary,
+   the run's log line says why (`iu_events=failed (responded 500: ...)`), and
+   the run goes on with the others.
    - Purdue's events calendar (Localist): `purdue_events`, always on.
    - IU's events calendar (LiveWhale): `iu_events`, always on.
    - IU Indy athletics' schedule (a Sidearm calendar file): `iu_athletics`,
@@ -393,10 +394,20 @@ read at 17:30 in Indianapolis:
   "listings": 19, "skipped": 0, "keptBy": { "place": 18, "scope": 1 }, "droppedBy": {}, "merged": 0, "rows": 19 }
 ```
 
-`totals.venueKinds.downtown` is 19, and none has free food. `complete: false`
-with "wrsp_events has more than 1 page" means the park's list outgrew the 50
-listings of its one robots-allowed page: a real run writes those and does not
-sweep the source.
+`totals.venueKinds.downtown` is 19, and none has free food.
+
+The list comes in start order, so one longer than its one robots-allowed page
+is still read whole while that page runs past the 60 days
+(`tribePageRunsPastWindow` in `src/campusEventsIngest.mjs`). It has been
+longer since 2026-11-24, when the park moved its old Indianapolis Indians home
+games to the 2027 season: 97 listings on 2026-11-30, the first page of 50
+running to June 10. Before it was read that way, every run from 18:41 UTC
+that day logged `wrsp_events=failed`, still wrote the park's rows and never
+swept them.
+`complete: false` with "wrsp_events has more than 1 page" now means the 60
+days alone hold more than 50 listings, or the page came out of start order: a
+real run writes the ones it has and does not sweep the source, and its log
+line says `wrsp_events=failed (has more than 1 page)`.
 
 ### Before README step 49
 
@@ -597,9 +608,11 @@ of two versions are never mixed.
   `CAMPUS_EVENTS_DOWNTOWN` on, and one for the Central Library with
   `CAMPUS_EVENTS_LIBRARY` on too.
 - White River State Park is read as its one robots-allowed page, the 50
-  soonest listings over two years (27 on 2026-10-24). A longer list reads as
-  incomplete and is not swept; reading past it would take the park's leave
-  for a query string.
+  soonest listings over two years (27 on 2026-10-24, 97 on two pages on
+  2026-11-30). That page holds all of the 60 days while it runs past them;
+  should the 60 days alone outgrow it, the source reads as incomplete and is
+  not swept, and reading past it would take the park's leave for a query
+  string.
 - The park's free admission days (MLK Day, the NCAA Hall of Champions' Free
   Day) are listed as events, without free food.
 
@@ -611,7 +624,9 @@ Constants at the top of `src/campusEventsIngest.mjs` (`PAGE_DELAY_MS`,
 window of 31 days, the athletics, PurdueME and the park's windows of 60 days).
 `MAX_PAGES.tribe` stays 1: a second page needs the query string the park's
 robots.txt disallows; a source's own `maxPages` (PurdueME's 5) overrides its
-platform's. `MAX_PAGES.ics` is 1: a calendar file is one request.
+platform's. The Events Calendar's paging also ends at a page that runs past
+the window, since its list is in start order. `MAX_PAGES.ics` is 1: a
+calendar file is one request.
 `complete: false` with "more than N
 pages" means a source outgrew its page cap. The cron's `pg_net` timeout is 180
 seconds. A run with Engage off took 14 s on 2026-10-17; with it on a run reads

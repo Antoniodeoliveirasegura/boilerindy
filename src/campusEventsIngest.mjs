@@ -29,6 +29,7 @@ export const PAGE_DELAY_MS = 1000
 export const PAGE_TIMEOUT_MS = 20_000
 // Today's volumes are 1, 7 and 13 pages (Localist, LiveWhale, BoilerLink).
 // The Events Calendar is read as its one robots-allowed page (tribePageUrl),
+// which is all of the window while it runs past it (tribePageRunsPastWindow),
 // and a calendar file is one file.
 export const MAX_PAGES = Object.freeze({ localist: 10, livewhale: 20, engage: 30, tribe: 1, ics: 1 })
 export const UPSERT_BATCH_SIZE = 500
@@ -95,8 +96,9 @@ export const TRIBE_PAGE_SIZE = 50
  * The Events Calendar's event list. With no `query` on the source, no query
  * string at all: White River State Park's robots.txt disallows every URL with
  * one (`Disallow: /*?`). Without one the site answers its defaults, every
- * upcoming listing for two years, 50 a page (27 on one page on 2026-10-24),
- * and the ingest keeps its own window (inTribeWindow). A source whose
+ * upcoming listing for two years, 50 a page (27 on one page on 2026-10-24, 97
+ * on two on 2026-11-30), and the ingest keeps its own window (inTribeWindow)
+ * from the first page (tribePageRunsPastWindow). A source whose
  * robots.txt allows one (PurdueME) is asked for its `query` (a category), the
  * window and page `index + 1` of TRIBE_PAGE_SIZE.
  */
@@ -123,7 +125,32 @@ export function inTribeWindow(raw, source, now) {
   const start = String(raw?.start_date ?? '').slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return true
   const end = String(raw?.end_date || start).slice(0, 10)
-  return end >= campusYmd(now) && start <= campusYmd(new Date(now.getTime() + source.days * DAY_MS))
+  return end >= campusYmd(now) && start <= tribeWindowEnd(source, now)
+}
+
+// The last campus date a listing may start on to be in the source's window.
+const tribeWindowEnd = (source, now) => campusYmd(new Date(now.getTime() + source.days * DAY_MS))
+
+/**
+ * Whether a page of The Events Calendar already runs past the source's
+ * window, so that no later page can hold a listing inside it. The list comes
+ * in start order, earliest first (the API takes no order parameter, and both
+ * of the park's lists fetched, on 2026-10-24 and 2026-11-30, were), so every
+ * listing on a later page starts no sooner than this page's last one: when
+ * that one starts after the window, inTribeWindow would drop them all. A page
+ * that is empty, out of start order or with a start it cannot read says
+ * nothing, and the list stays incomplete.
+ *
+ * The park's list outgrew its one page on 2026-11-24, when it moved its old
+ * Indianapolis Indians home games to the 2027 season: on 2026-11-30, 97
+ * listings, the first page of 50 running to June 10 and the window to late
+ * January.
+ */
+export function tribePageRunsPastWindow(events, source, now) {
+  if (!Array.isArray(events) || events.length === 0) return false
+  const starts = events.map((raw) => campusWallClockToIso(raw?.start_date))
+  if (starts.some((start, i) => start === null || (i > 0 && start < starts[i - 1]))) return false
+  return String(events.at(-1).start_date).trim().slice(0, 10) > tribeWindowEnd(source, now)
 }
 
 /** A calendar file's URL: the source's own path on its origin. */
@@ -193,8 +220,9 @@ export function inIcsWindow(raw, source, now) {
 }
 
 // Per platform: the URL of page `index` (from 0), and what a page body holds.
-// `read` answers null for a body that is not the platform's JSON (or, for a
-// `text` platform, its text).
+// `read` (given the body, the index, the source and the run's time) answers
+// null for a body that is not the platform's JSON (or, for a `text` platform,
+// its text).
 const PLATFORMS = {
   localist: {
     url: (source, index) => localistPageUrl(source, index + 1),
@@ -221,14 +249,17 @@ const PLATFORMS = {
     },
   },
   // The park gets one page only (MAX_PAGES.tribe): a second one would need
-  // `?page=`, which its robots.txt disallows, so a list that outgrows it reads
-  // as incomplete. A source with a `query` pages up to its `maxPages`.
+  // `?page=`, which its robots.txt disallows. A list that outgrows it is
+  // still complete while that page runs past the window, and incomplete once
+  // the window alone holds more than a page. A source with a `query` pages up
+  // to its `maxPages`, and stops early the same way.
   tribe: {
     url: (source, index, now) => tribePageUrl(source, index, now),
-    read: (body, index) => {
+    read: (body, index, source, now) => {
       if (!Array.isArray(body?.events)) return null
       const total = Number(body.total_pages)
-      return { items: body.events, more: Number.isFinite(total) && index + 1 < total }
+      const pagesLeft = Number.isFinite(total) && index + 1 < total
+      return { items: body.events, more: pagesLeft && !tribePageRunsPastWindow(body.events, source, now) }
     },
     keep: inTribeWindow,
   },
@@ -275,7 +306,7 @@ export async function fetchSourceListings(
     } catch (error) {
       return { listings, pages, complete: false, error: String(error?.message || error) }
     }
-    const page = platform.read(body, index)
+    const page = platform.read(body, index, source, now)
     if (!page) {
       const expected = platform.text ? 'a calendar file' : 'its JSON'
       return { listings, pages, complete: false, error: `${source.key} answered something other than ${expected} on page ${index + 1}` }

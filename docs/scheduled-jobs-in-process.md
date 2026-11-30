@@ -82,6 +82,9 @@ push ticks ([keep-warm.md](keep-warm.md)).
 
 - The ingest logs the same line at every slot, from its timer or its route:
   `[campus-events] run: purdue_events=... iu_events=..., N rows, N upserted in M ms`.
+  A source that failed reads `key=failed (why)`, for instance
+  `wrsp_events=failed (timed out)`, and a downtown one left out before README
+  step 49 `key=skipped`.
 - The re-sync logs its summary, `[resync] {...}`, only when sources are due.
   From the timer, an hour with nothing due logs
   `[resync] in-process run: nothing due, N sources checked in M ms`, so every
