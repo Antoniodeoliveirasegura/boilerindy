@@ -102,6 +102,18 @@ are left alone: they have the same hex shape as a secret, and a redacted
 silently dropped every event until 2026-09-14. Tracing is off
 (`tracesSampleRate: 0`). Unit tests in `test/sentryScrub.test.mjs`.
 
+**Dropped before sending** (frontend only): ahead of the scrubber,
+`boilerindy-react/src/lib/sentryNoise.ts` drops an unhandled promise rejection
+whose only exception is a bare network `TypeError` (`Load failed`,
+`Failed to fetch`, or Firefox's `NetworkError when attempting to fetch
+resource.`) with no stack. Sentry's fetch wrapper appends the host to those
+messages and gives the error the stack of the fetch call, so a failed request
+of the site's own still arrives in full. The bare form comes from a request
+the site never made, such as a script the browser puts into the page
+(BOILERINDY-REACT-7, 2026-11-29: Opera GX on an iPhone), and says nothing about
+where. The SDK still counts each drop as a `before_send` client report, on the
+project's Stats page. Unit tests in `boilerindy-react/src/lib/sentryNoise.test.ts`.
+
 **Data collection**: `SENTRY_DATA_COLLECTION`, in the same file, is the
 `dataCollection` option both `Sentry.init` calls pass. Sentry 11 replaced
 `sendDefaultPii` with `dataCollection` and made an unset one collect the user

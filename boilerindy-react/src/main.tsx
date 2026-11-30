@@ -27,13 +27,18 @@ if (import.meta.env.VITE_SENTRY_DSN) {
   const bootSentry = async () => {
     try {
       const Sentry = await import('@sentry/react')
-      const { SENTRY_DATA_COLLECTION, scrubSentryEvent } = await import('../../src/sentryScrub.mjs')
+      const [{ SENTRY_DATA_COLLECTION, scrubSentryEvent }, { isForeignNetworkRejection }] = await Promise.all([
+        import('../../src/sentryScrub.mjs'),
+        import('./lib/sentryNoise'),
+      ])
       Sentry.init({
         dsn: import.meta.env.VITE_SENTRY_DSN,
         environment: import.meta.env.MODE,
         dataCollection: SENTRY_DATA_COLLECTION,
         tracesSampleRate: 0, // errors only - keeps the free tier roomy
-        beforeSend: scrubSentryEvent,
+        // A failed request the site never made (an unhandled, stackless "Load
+        // failed", Sentry BOILERINDY-REACT-7) is dropped; see lib/sentryNoise.
+        beforeSend: (event) => (isForeignNetworkRejection(event) ? null : scrubSentryEvent(event)),
       })
       // Replay breadcrumbs left before init (the not-found page on a direct
       // landing, #245) first, so an early error drained below carries them.
