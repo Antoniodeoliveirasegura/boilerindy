@@ -71,25 +71,24 @@ async function withApp(
   }
   const app = express()
   app.use(express.json())
-  app.use(
-    createCampusEventsRouter({
-      supabase,
-      PUSH_CRON_SECRET: cronSecret,
-      pushCronSecretMatches: (header) => Boolean(cronSecret) && header === `Bearer ${cronSecret}`,
-      warnCronTransient: (route, error) => cronWarnings.push({ route, error }),
-      clubDirectoryCache: {
-        get: async () => {
-          directoryReads += 1
-          return { directory, stale: false }
-        },
+  const router = createCampusEventsRouter({
+    supabase,
+    PUSH_CRON_SECRET: cronSecret,
+    pushCronSecretMatches: (header) => Boolean(cronSecret) && header === `Bearer ${cronSecret}`,
+    warnCronTransient: (route, error) => cronWarnings.push({ route, error }),
+    clubDirectoryCache: {
+      get: async () => {
+        directoryReads += 1
+        return { directory, stale: false }
       },
-      engageEnabled,
-      downtownEnabled,
-      libraryEnabled,
-      classify,
-      ingestOptions: { fetchImpl, now, sleep: async () => {}, log: { log() {}, error() {}, warn() {} } },
-    }),
-  )
+    },
+    engageEnabled,
+    downtownEnabled,
+    libraryEnabled,
+    classify,
+    ingestOptions: { fetchImpl, now, sleep: async () => {}, log: { log() {}, error() {}, warn() {} } },
+  })
+  app.use(router)
   // Stands in for apiNotFound: where the route falls through to.
   app.use((_req, res) => res.status(404).json(NOT_FOUND))
 
@@ -106,7 +105,7 @@ async function withApp(
     return { status: response.status, body: text ? JSON.parse(text) : null }
   }
   try {
-    await run({ call, supabase, fetched, fetchedUrls, cronWarnings, directoryReads: () => directoryReads })
+    await run({ call, supabase, fetched, fetchedUrls, cronWarnings, directoryReads: () => directoryReads, runIngest: router.runIngest })
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }
@@ -297,6 +296,96 @@ test('a missing table answers campus_events_schema_missing; a transient failure 
     assert.deepEqual(res.body, { error: { message: 'Campus events ingest failed.', status: 500 } })
     assert.equal(supabase.queriesOf('campus_events').length, 1)
     assert.deepEqual(cronWarnings, [])
+  })
+})
+
+// ── The in-process timer (SCHEDULED_JOBS_IN_PROCESS, src/scheduledJobs.mjs) ──
+
+const TIMER = '[campus-events] in-process run'
+
+test('the in-process runner needs no cron token, always writes, and answers what the route answers', async (t) => {
+  const lines = []
+  t.mock.method(console, 'log', (line) => lines.push(line))
+  await withApp({ cronSecret: '' }, async ({ call, supabase, cronWarnings, runIngest }) => {
+    // With PUSH_CRON_SECRET unset the route does not exist; the timer still runs.
+    assert.equal((await call(PATH, { headers: { authorization: 'Bearer anything' } })).status, 404)
+    assert.equal(supabase.queries.length, 0)
+    const res = await runIngest({ source: TIMER })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.dryRun, false)
+    assert.equal(res.body.upserted, 17 + ALWAYS_ON_ROWS)
+    const ops = supabase.queriesOf('campus_events').map((q) => operation(q.chain))
+    assert.deepEqual(ops, ['upsert', 'delete', 'delete', 'delete', 'delete'])
+    assert.deepEqual(cronWarnings, [])
+  })
+  // The same line a run from the route logs, which is what to look for on Render.
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /^\[campus-events\] run: purdue_events=9 iu_events=8 purdueme=13 iu_athletics=3, 32 rows, 32 upserted in \d+ ms$/)
+})
+
+test("an in-process run's warnings and errors name the timer, not the route, and a missing table answers as the route does", async (t) => {
+  t.mock.method(console, 'log', () => {})
+  const errors = []
+  t.mock.method(console, 'error', (...args) => errors.push(args.map(String)))
+  const missing = campusEventsTable({
+    upsert: () => ({ data: null, error: { code: 'PGRST205', message: "Could not find the table 'public.campus_events' in the schema cache" }, status: 404 }),
+  })
+  await withApp({ table: missing }, async ({ runIngest }) => {
+    assert.deepEqual(await runIngest({ source: TIMER }), {
+      status: 503,
+      body: { error: { message: 'The shared campus events feed is not set up yet. Please try again later.', code: 'campus_events_schema_missing', status: 503 } },
+    })
+  })
+  const gateway = campusEventsTable({ upsert: () => ({ data: null, error: { message: 'Gateway Timeout' }, status: 504 }) })
+  await withApp({ table: gateway }, async ({ cronWarnings, runIngest }) => {
+    const res = await runIngest({ source: TIMER })
+    assert.deepEqual(res, { status: 503, body: { error: { message: 'Campus events ingest skipped: the database is unavailable, the next run will retry.', status: 503 } } })
+    assert.deepEqual(cronWarnings.map((w) => [w.route, w.error.status]), [[TIMER, 504]])
+  })
+  const denied = campusEventsTable({ upsert: () => ({ data: null, error: { code: '42501', message: 'permission denied for table campus_events' }, status: 401 }) })
+  await withApp({ table: denied }, async ({ cronWarnings, runIngest }) => {
+    const res = await runIngest({ source: TIMER })
+    assert.deepEqual(res, { status: 500, body: { error: { message: 'Campus events ingest failed.', status: 500 } } })
+    assert.deepEqual(cronWarnings, [])
+  })
+  assert.ok(errors.some((args) => args[0] === `${TIMER}:`))
+})
+
+test('the ingest route and its timer share one lock: whichever comes second is answered 409', async (t) => {
+  t.mock.method(console, 'log', () => {})
+  let release
+  let reached
+  let gated = true
+  const gate = async () => {
+    if (!gated) return
+    gated = false
+    reached()
+    await new Promise((resolve) => {
+      release = resolve
+    })
+  }
+  const busy = { error: { message: 'A campus events ingest is already running.', status: 409 } }
+  await withApp({ gate }, async ({ call, runIngest }) => {
+    // The timer first: pg_cron's call meanwhile is refused.
+    let firstFetch = new Promise((resolve) => {
+      reached = resolve
+    })
+    const timer = runIngest({ source: TIMER })
+    await firstFetch
+    const route = await call(PATH)
+    assert.deepEqual([route.status, route.body], [409, busy])
+    release()
+    assert.equal((await timer).status, 200)
+    // The route first: the timer's turn is refused the same way.
+    gated = true
+    firstFetch = new Promise((resolve) => {
+      reached = resolve
+    })
+    const routeCall = call(`${PATH}?dryRun=1`)
+    await firstFetch
+    assert.deepEqual(await runIngest({ source: TIMER }), { status: 409, body: busy })
+    release()
+    assert.equal((await routeCall).status, 200)
   })
 })
 

@@ -15,7 +15,9 @@ path. The sources, and why they were chosen, are in
 `POST /api/internal/campus-events/ingest` (`src/routes/campusEvents.mjs`),
 bearer-authenticated with `PUSH_CRON_SECRET`, the same token as the reminder
 runner and the calendar re-sync. With the secret unset the route does not
-exist.
+exist. With `SCHEDULED_JOBS_IN_PROCESS` on, the server also runs the same
+ingest on its own timer, always a real run, which needs no token
+([scheduled-jobs-in-process.md](scheduled-jobs-in-process.md)).
 
 1. **Fetch** (`src/campusEventsIngest.mjs`). Every enabled source, one after the
    other, a page at a time with a second between pages (Purdue's robots.txt
@@ -61,7 +63,8 @@ exist.
    nothing, is not swept, so an outage cannot empty it. A failed sweep is
    logged and left to the next run.
 
-One run at a time: a second call while one is running answers 409.
+One run at a time: a second call while one is running answers 409, whether
+either one came from the route or the in-process timer.
 
 ## What a row says
 
@@ -237,7 +240,9 @@ without it. The run otherwise writes and sweeps as before.
 2. Run the dry run above and read it.
 3. Schedule the cron with the snippet in `db/supabase-campus-events-ingest.sql`
    (README step 44): every 6 hours at minute 41. It needs the `pg_cron` and
-   `pg_net` extensions from `db/supabase-keep-warm.sql`.
+   `pg_net` extensions from `db/supabase-keep-warm.sql`. Or let the API run it
+   at the same slots with `SCHEDULED_JOBS_IN_PROCESS` on, and pause the job
+   ([scheduled-jobs-in-process.md](scheduled-jobs-in-process.md)).
 4. Set `CAMPUS_EVENTS_ENGAGE=boilerlink` (Purdue agreed on 2026-10-18), and
    add `thespot` only once TheSpot's admins have said yes. Turning a source off
    later leaves its rows in place, since a source that is not fetched is not

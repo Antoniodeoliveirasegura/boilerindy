@@ -160,29 +160,28 @@ async function withApp(
   }
   const app = express()
   app.use(express.json())
-  app.use(
-    createSourcesRouter({
-      supabase,
-      requireAuth: (req, res, next) => {
-        if (!user) return res.status(401).json({ error: { message: 'You must sign in to access this resource.', status: 401 } })
-        req.currentUser = user
-        next()
-      },
-      isProduction,
-      purdueLinkingEnabled,
-      // server.mjs's onboarding cache: records each invalidation and how many
-      // queries had run by then, so a test can pin when it happened.
-      onboardingSummaryCache: { invalidate: (userId) => invalidated.push({ userId, afterQueries: supabase.queries.length }) },
-      warnFeedTransient: (sourceId, error) => feedWarnings.push({ sourceId, error }),
-      sourceSyncRateLimit: limiter('source-sync'),
-      userWriteRateLimit: limiter('user-write'),
-      PUSH_CRON_SECRET: cronSecret,
-      pushCronSecretMatches: (header) => Boolean(cronSecret) && header === `Bearer ${cronSecret}`,
-      warnCronTransient: (route, error) => cronWarnings.push({ route, error }),
-      demoCalendarsEnabled,
-      demoCalendarOrigins: [DEMO_ORIGIN],
-    }),
-  )
+  const router = createSourcesRouter({
+    supabase,
+    requireAuth: (req, res, next) => {
+      if (!user) return res.status(401).json({ error: { message: 'You must sign in to access this resource.', status: 401 } })
+      req.currentUser = user
+      next()
+    },
+    isProduction,
+    purdueLinkingEnabled,
+    // server.mjs's onboarding cache: records each invalidation and how many
+    // queries had run by then, so a test can pin when it happened.
+    onboardingSummaryCache: { invalidate: (userId) => invalidated.push({ userId, afterQueries: supabase.queries.length }) },
+    warnFeedTransient: (sourceId, error) => feedWarnings.push({ sourceId, error }),
+    sourceSyncRateLimit: limiter('source-sync'),
+    userWriteRateLimit: limiter('user-write'),
+    PUSH_CRON_SECRET: cronSecret,
+    pushCronSecretMatches: (header) => Boolean(cronSecret) && header === `Bearer ${cronSecret}`,
+    warnCronTransient: (route, error) => cronWarnings.push({ route, error }),
+    demoCalendarsEnabled,
+    demoCalendarOrigins: [DEMO_ORIGIN],
+  })
+  app.use(router)
   // Stands in for apiNotFound: where the re-sync route falls through to.
   app.use((_req, res) => res.status(404).json(NOT_FOUND))
 
@@ -214,7 +213,7 @@ async function withApp(
     return { status: response.status, body: text ? JSON.parse(text) : null }
   }
   try {
-    await run({ call, supabase, rows, limiterHits, invalidated, feedWarnings, cronWarnings, feedUrls, lookups })
+    await run({ call, supabase, rows, limiterHits, invalidated, feedWarnings, cronWarnings, feedUrls, lookups, runResync: router.runResync })
   } finally {
     await new Promise((resolve) => server.close(resolve))
     globalThis.fetch = realFetch
@@ -879,6 +878,90 @@ test('a listing that fails transiently twice answers 503 through warnCronTransie
     assert.deepEqual(res.body, { ok: false, error: 'Resync run failed.' })
     assert.equal(supabase.queriesOf('linked_sources').length, 1)
     assert.deepEqual(cronWarnings, [])
+  })
+})
+
+// ── The in-process timer (SCHEDULED_JOBS_IN_PROCESS, src/scheduledJobs.mjs) ──
+
+const TIMER = '[resync] in-process run'
+
+test('the in-process runner needs no cron token and answers what the route answers', async () => {
+  const rows = [sourceRow({ last_synced_at: null })]
+  await withApp({ cronSecret: '', user: null, rows, feed: icsFeed }, async ({ call, invalidated, feedUrls, cronWarnings, limiterHits, runResync }) => {
+    // With PUSH_CRON_SECRET unset the route does not exist; the timer still runs.
+    assert.equal((await call('POST', '/api/internal/sources/resync', undefined, { authorization: 'Bearer anything' })).status, 404)
+    const res = await runResync({ source: TIMER })
+    assert.equal(res.status, 200)
+    assert.deepEqual(
+      { ...res.body, durationMs: undefined },
+      { ok: true, scanned: 1, truncated: false, due: 1, synced: 1, failed: 0, deferred: 0, items: 2, failures: [], durationMs: undefined },
+    )
+    assert.equal(rows[0].status, 'ready')
+    assert.deepEqual(feedUrls, [BRIGHTSPACE_FEED])
+    assert.deepEqual(invalidated.map((i) => i.userId), [STUDENT.id])
+    assert.deepEqual(cronWarnings, [])
+    assert.deepEqual(limiterHits, [])
+  })
+})
+
+test("an in-process run's warnings and errors name the timer, not the route", async (t) => {
+  const gateway = () => ({ data: null, error: { message: 'Gateway Timeout' }, status: 504 })
+  await withApp({ tables: { linked_sources: gateway } }, async ({ cronWarnings, runResync }) => {
+    const res = await runResync({ source: TIMER })
+    assert.deepEqual(res, { status: 503, body: { ok: false, error: 'Resync run skipped: upstream unavailable, the next tick will retry.' } })
+    assert.deepEqual(cronWarnings.map((w) => [w.route, w.error.status]), [[TIMER, 504]])
+  })
+  const errors = t.mock.method(console, 'error', () => {})
+  const broken = () => ({ data: null, error: { code: '42501', message: 'permission denied for table linked_sources' }, status: 401 })
+  await withApp({ tables: { linked_sources: broken } }, async ({ cronWarnings, runResync }) => {
+    const res = await runResync({ source: TIMER })
+    assert.deepEqual(res, { status: 500, body: { ok: false, error: 'Resync run failed.' } })
+    assert.deepEqual(cronWarnings, [])
+  })
+  assert.ok(errors.mock.calls.some((c) => String(c.arguments[0]) === `${TIMER}:`))
+})
+
+test('the re-sync route and its timer share one lock: whichever comes second is answered 409', async () => {
+  const table = linkedSourcesTable([])
+  let release
+  let reached
+  let listings = 0
+  const tables = {
+    linked_sources: async (chain) => {
+      if (hasCall(chain, 'in', 'status')) {
+        listings += 1
+        if (listings === 1) {
+          reached()
+          await new Promise((resolve) => {
+            release = resolve
+          })
+        }
+      }
+      return table(chain)
+    },
+  }
+  const busy = { ok: false, error: 'resync_in_progress' }
+  await withApp({ tables }, async ({ call, runResync }) => {
+    // The timer first: pg_cron's call meanwhile is refused.
+    let firstListing = new Promise((resolve) => {
+      reached = resolve
+    })
+    const timer = runResync({ source: TIMER })
+    await firstListing
+    const route = await call('POST', '/api/internal/sources/resync', undefined, AUTH)
+    assert.deepEqual([route.status, route.body], [409, busy])
+    release()
+    assert.equal((await timer).status, 200)
+    // The route first: the timer's turn is refused the same way.
+    listings = 0
+    firstListing = new Promise((resolve) => {
+      reached = resolve
+    })
+    const routeCall = call('POST', '/api/internal/sources/resync', undefined, AUTH)
+    await firstListing
+    assert.deepEqual(await runResync({ source: TIMER }), { status: 409, body: busy })
+    release()
+    assert.equal((await routeCall).status, 200)
   })
 })
 

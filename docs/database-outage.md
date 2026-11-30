@@ -66,7 +66,10 @@ the reminder run and the fast tick can run on the API's own timers
 [push-notifications.md](push-notifications.md#running-the-ticks-in-the-api-process)),
 and a daily job vacuums pg_net's response log, which autovacuum never touches
 (README step 61, `db/supabase-pg-net-vacuum.sql`). Neither adds memory, so
-Micro compute is still the lasting fix.
+Micro compute is still the lasting fix. The hourly re-sync and the 6-hourly
+ingest can follow the ticks onto the API's timers (`SCHEDULED_JOBS_IN_PROCESS`,
+[scheduled-jobs-in-process.md](scheduled-jobs-in-process.md)), which leaves
+pg_cron running SQL only.
 
 ## How to tell
 

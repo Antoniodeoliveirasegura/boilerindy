@@ -10,7 +10,9 @@ schedule.
 
 - `POST /api/internal/sources/resync` (`src/routes/sources.mjs`),
   bearer-authenticated with `PUSH_CRON_SECRET`, the same token as the reminder
-  runner. With the secret unset the route does not exist.
+  runner. With the secret unset the route does not exist. With
+  `SCHEDULED_JOBS_IN_PROCESS` on, the server also runs the same re-sync on its
+  own timer, which needs no token ([Scheduling](#scheduling)).
 - `src/sourceResync.mjs` lists `linked_sources` rows in `ready`, `pending` or
   `error` status in two reads of up to 200 rows each: sources that have
   synced, oldest sync first, and sources that never have (a first sync that
@@ -42,7 +44,8 @@ schedule.
   parked the source until the daily retry (Sentry BOILERINDY-API-8). A feed
   that is still down after the retry is logged as a warning, not an error.
   The Sync buttons do not retry, so a student is never kept waiting twice.
-- A tick already in flight answers `409 resync_in_progress`.
+- A tick already in flight answers `409 resync_in_progress`. The lock is per
+  process and shared by the route and the in-process timer.
 - A Supabase 5xx or timeout on the candidate listing is retried once after
   1.5 s; a second failure answers `503`, logs a warning and leaves the run to
   the next hour (issue #242).
@@ -64,6 +67,11 @@ and `PUSH_CRON_SECRET` set on Render. To run a tick by hand:
 ```bash
 curl -sS -X POST -H "Authorization: Bearer $PUSH_CRON_SECRET" https://boilerindy-api.onrender.com/api/internal/sources/resync
 ```
+
+Or on the API's own timer: with `SCHEDULED_JOBS_IN_PROCESS` on, the server
+runs the re-sync at the same minute 17 of every hour and the job is paused,
+not unscheduled. The switch-over, the log lines to look for and the way back
+are in [scheduled-jobs-in-process.md](scheduled-jobs-in-process.md).
 
 ## What the student sees
 

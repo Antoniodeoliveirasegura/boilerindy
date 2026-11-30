@@ -778,6 +778,10 @@ Going back: run the same `cron.alter_job` lines with `active := true`, then set
 a deploy or a restart skips at most one tick, and a second instance of the
 server would run every tick twice, with the claims stopping double sends.
 
+The calendar re-sync and the campus events ingest, the other two jobs that
+call the API, have their own switch, `SCHEDULED_JOBS_IN_PROCESS`
+([scheduled-jobs-in-process.md](scheduled-jobs-in-process.md)).
+
 ## Platform notes
 
 - iPhone and iPad deliver web push only to apps added to the Home Screen
