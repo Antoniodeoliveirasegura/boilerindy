@@ -9,6 +9,12 @@
 -- as the reminder runner and the source re-sync: PUSH_CRON_SECRET on Render.
 -- With the secret unset the route does not exist and nothing runs.
 --
+-- Or let the API run it: with SCHEDULED_JOBS_IN_PROCESS on, the server runs
+-- the same ingest at 00:41, 06:41, 12:41 and 18:41 UTC on its own timer, and
+-- this job is paused with cron.alter_job(<jobid>, active := false), never
+-- unscheduled, so its command (and the secret in it) never has to be typed
+-- again. See docs/scheduled-jobs-in-process.md.
+--
 -- Before scheduling it, run a dry run by hand and read what it would write;
 -- it writes nothing and works before the table exists:
 --

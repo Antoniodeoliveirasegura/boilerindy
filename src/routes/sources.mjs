@@ -28,7 +28,8 @@ import { FeedRefusedError, PROVIDER_NOT_ALLOWED, assertHostAllowed, assertSafeHt
 // Linked calendar sources (issues #12 and #120): connecting a Brightspace or
 // Purdue Timetabling iCal feed, syncing and deleting it, the dev-only debug
 // and Purdue auto-capture routes, and the hourly re-sync the Supabase pg_cron
-// job calls with the cron bearer token (docs/source-resync.md). Moved out of
+// job calls with the cron bearer token, or this process runs on its own timer
+// (docs/source-resync.md, docs/scheduled-jobs-in-process.md). Moved out of
 // server.mjs as a feature router (issue #191) with the handlers unchanged
 // apart from nowIso() and makeId() inlined. The re-sync route sat apart from
 // the others there, after the Sentry warnings; it now mounts with them, and
@@ -105,7 +106,9 @@ export function createSourcesPublicRouter({ publicReadIpRateLimit, publicReadRat
  * The linked source routes and the source re-sync cron route, mounted by
  * server.mjs where the source routes used to be. Paths stay absolute
  * (`/api/me/sources`) so docs/RATE_LIMITS.md and its guard test read the same
- * whether a route lives here or in server.mjs.
+ * whether a route lives here or in server.mjs. The router also carries the
+ * re-sync's runner as `router.runResync` (resolving to { status, body }), for
+ * the in-process timer SCHEDULED_JOBS_IN_PROCESS turns on (src/scheduledJobs.mjs).
  *
  * @param {object}   deps
  * @param {object}   deps.supabase               the Supabase client
@@ -548,39 +551,48 @@ export function createSourcesRouter({
   // Background re-sync of linked calendar sources (issue #12): keeps imported
   // due dates fresh without the student pressing "Sync all". Called hourly by
   // the pg_cron job in db/supabase-source-resync.sql with the same bearer token
-  // as the reminder runner. Sequential per run (one upstream fetch at a time),
-  // 4 sources per tick, synced ones first and oldest first, at most 2 per
-  // account (src/sourceResync.mjs); a tick already in flight answers 409.
-  // The candidate listing gets one retry on a transient Supabase failure, and
-  // each feed fetch one retry on a transient failure of the feed host.
+  // as the reminder runner, or by this process's own timer with
+  // SCHEDULED_JOBS_IN_PROCESS on (src/scheduledJobs.mjs). Sequential per run
+  // (one upstream fetch at a time), 4 sources per tick, synced ones first and
+  // oldest first, at most 2 per account (src/sourceResync.mjs). A tick that
+  // comes while one is in flight answers 409: the lock is per process and
+  // shared by the route and the timer. The candidate listing gets one retry on
+  // a transient Supabase failure, and each feed fetch one retry on a transient
+  // failure of the feed host. `source` is what a warning or an error names.
   let sourceResyncInFlight = false
+  async function runResync({ source = 'POST /api/internal/sources/resync' } = {}) {
+    if (sourceResyncInFlight) return { status: 409, body: { ok: false, error: 'resync_in_progress' } }
+    sourceResyncInFlight = true
+    try {
+      const sync = (linked) => runScheduleSync(linked, { retryTransient: true })
+      const outcome = await runCronTick('resync', () => runSourceResync({ client: supabase, sync }))
+      if (outcome.ok) {
+        const summary = outcome.summary
+        if (summary.due) console.log(`[resync] ${JSON.stringify(summary)}`)
+        return { status: 200, body: summary }
+      }
+      if (outcome.transient) {
+        warnCronTransient(source, outcome.error)
+        return { status: 503, body: { ok: false, error: 'Resync run skipped: upstream unavailable, the next tick will retry.' } }
+      }
+      console.error(`${source}:`, outcome.error?.message || outcome.error)
+      return { status: 500, body: { ok: false, error: 'Resync run failed.' } }
+    } finally {
+      sourceResyncInFlight = false
+    }
+  }
   router.post('/api/internal/sources/resync', async (req, res, next) => {
     if (!PUSH_CRON_SECRET) return next()
     if (!pushCronSecretMatches(req.get('authorization'))) {
       return res.status(401).json({ error: { message: 'Invalid cron secret.', status: 401 } })
     }
-    if (sourceResyncInFlight) {
-      return res.status(409).json({ ok: false, error: 'resync_in_progress' })
-    }
-    sourceResyncInFlight = true
-    try {
-      const sync = (source) => runScheduleSync(source, { retryTransient: true })
-      const outcome = await runCronTick('resync', () => runSourceResync({ client: supabase, sync }))
-      if (outcome.ok) {
-        const summary = outcome.summary
-        if (summary.due) console.log(`[resync] ${JSON.stringify(summary)}`)
-        return res.json(summary)
-      }
-      if (outcome.transient) {
-        warnCronTransient('POST /api/internal/sources/resync', outcome.error)
-        return res.status(503).json({ ok: false, error: 'Resync run skipped: upstream unavailable, the next tick will retry.' })
-      }
-      console.error('POST /api/internal/sources/resync:', outcome.error?.message || outcome.error)
-      res.status(500).json({ ok: false, error: 'Resync run failed.' })
-    } finally {
-      sourceResyncInFlight = false
-    }
+    const { status, body } = await runResync()
+    res.status(status).json(body)
   })
 
+  // The runner, for server.mjs to put on a timer with SCHEDULED_JOBS_IN_PROCESS
+  // on (startScheduledJobs in src/scheduledJobs.mjs) instead of waiting for
+  // pg_cron to POST it. It needs no PUSH_CRON_SECRET: that guards only the route.
+  router.runResync = runResync
   return router
 }

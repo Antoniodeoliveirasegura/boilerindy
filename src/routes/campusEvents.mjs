@@ -8,7 +8,9 @@ import { enabledEngageSources } from '../sharedEvents.mjs'
 // Shared campus events (issue #30): the ingest cron route, and the public
 // free-food read behind a signed-out visitor's /free-food (issue #366). The
 // Supabase pg_cron job in db/supabase-campus-events-ingest.sql calls the
-// ingest every 6 hours with the same bearer token as the source re-sync, and
+// ingest every 6 hours with the same bearer token as the source re-sync, or
+// this process runs it on its own timer with SCHEDULED_JOBS_IN_PROCESS on
+// (docs/scheduled-jobs-in-process.md), and
 // src/campusEventsIngest.mjs does the work: fetch the public campus
 // calendars, plan the rows (src/sharedEvents.mjs), upsert them into
 // campus_events and sweep what each source no longer lists. `?dryRun=1` (or
@@ -87,7 +89,28 @@ function wantsDryRun(req) {
   return ['1', 'true', 'yes', 'on'].includes(flag) || req.body?.dryRun === true
 }
 
+// What a responder from src/dbErrors.mjs would send, as { status, body }, so
+// the runner answers its route and its timer alike.
+function captureAnswer(respond) {
+  const answer = { status: 200, body: null }
+  respond({
+    status(code) {
+      answer.status = code
+      return this
+    },
+    json(body) {
+      answer.body = body
+      return this
+    },
+  })
+  return answer
+}
+
 /**
+ * The ingest cron route. The router also carries the ingest's runner as
+ * `router.runIngest` (resolving to { status, body }), for the in-process timer
+ * SCHEDULED_JOBS_IN_PROCESS turns on (src/scheduledJobs.mjs).
+ *
  * @param {object}   deps
  * @param {object}   deps.supabase               the Supabase client
  * @param {string}   deps.PUSH_CRON_SECRET       the cron bearer token; empty leaves the route to the 404
@@ -123,19 +146,17 @@ export function createCampusEventsRouter({
   const router = express.Router()
 
   // One run at a time: the sweep of one run must not delete what an
-  // overlapping run just wrote.
+  // overlapping run just wrote. The lock is per process and shared by the
+  // route and the in-process timer (SCHEDULED_JOBS_IN_PROCESS,
+  // src/scheduledJobs.mjs), whichever calls first. `source` is what a warning
+  // or an error names; the timer always asks for a real run.
   let ingestInFlight = false
-  router.post('/api/internal/campus-events/ingest', async (req, res, next) => {
-    if (!PUSH_CRON_SECRET) return next()
-    if (!pushCronSecretMatches(req.get('authorization'))) {
-      return res.status(401).json({ error: { message: 'Invalid cron secret.', status: 401 } })
-    }
+  async function runIngest({ source = ROUTE, dryRun = false } = {}) {
     if (ingestInFlight) {
-      return res.status(409).json({ error: { message: 'A campus events ingest is already running.', status: 409 } })
+      return { status: 409, body: { error: { message: 'A campus events ingest is already running.', status: 409 } } }
     }
     ingestInFlight = true
     try {
-      const dryRun = wantsDryRun(req)
       let clubs = []
       // Only BoilerLink needs the directory: on TheSpot every organization is an Indianapolis one.
       if (enabledEngageSources(engageEnabled).has('boilerlink') && clubDirectoryCache) {
@@ -152,19 +173,31 @@ export function createCampusEventsRouter({
         ? `, jev ${summary.classify.mode}: ${summary.classify.reused} reused, ${summary.classify.asked} asked, ${summary.classify.failed} failed, ${summary.classify.deferred} left for the next run`
         : ''
       console.log(`[campus-events] ${dryRun ? 'dry run' : 'run'}: ${brief}, ${summary.totals.rows} rows${dryRun ? '' : `, ${summary.upserted} upserted`}${jev} in ${summary.durationMs} ms`)
-      return res.json(summary)
+      return { status: 200, body: summary }
     } catch (error) {
-      if (isSchemaMissingError(error)) return respondSchemaMissing(res, DB_FEATURES.campus_events, error)
+      if (isSchemaMissingError(error)) return captureAnswer((res) => respondSchemaMissing(res, DB_FEATURES.campus_events, error))
       if (isTransientFailure(error)) {
-        warnCronTransient(ROUTE, error)
-        return res.status(503).json({ error: { message: 'Campus events ingest skipped: the database is unavailable, the next run will retry.', status: 503 } })
+        warnCronTransient(source, error)
+        return { status: 503, body: { error: { message: 'Campus events ingest skipped: the database is unavailable, the next run will retry.', status: 503 } } }
       }
-      console.error(`${ROUTE}:`, error?.message || error)
-      return res.status(500).json({ error: { message: 'Campus events ingest failed.', status: 500 } })
+      console.error(`${source}:`, error?.message || error)
+      return { status: 500, body: { error: { message: 'Campus events ingest failed.', status: 500 } } }
     } finally {
       ingestInFlight = false
     }
+  }
+  router.post('/api/internal/campus-events/ingest', async (req, res, next) => {
+    if (!PUSH_CRON_SECRET) return next()
+    if (!pushCronSecretMatches(req.get('authorization'))) {
+      return res.status(401).json({ error: { message: 'Invalid cron secret.', status: 401 } })
+    }
+    const { status, body } = await runIngest({ dryRun: wantsDryRun(req) })
+    res.status(status).json(body)
   })
 
+  // The runner, for server.mjs to put on a timer with SCHEDULED_JOBS_IN_PROCESS
+  // on (startScheduledJobs in src/scheduledJobs.mjs) instead of waiting for
+  // pg_cron to POST it. It needs no PUSH_CRON_SECRET: that guards only the route.
+  router.runIngest = runIngest
   return router
 }

@@ -7,6 +7,12 @@
 -- retried daily). Same bearer token as the reminder runner: PUSH_CRON_SECRET on
 -- Render. With the secret unset the route does not exist and nothing runs.
 --
+-- Or let the API run it: with SCHEDULED_JOBS_IN_PROCESS on, the server runs
+-- the same re-sync at minute 17 of every hour on its own timer, and this job is
+-- paused with cron.alter_job(<jobid>, active := false), never unscheduled, so
+-- its command (and the secret in it) never has to be typed again. See
+-- docs/scheduled-jobs-in-process.md.
+--
 -- Requires the pg_cron and pg_net extensions from db/supabase-keep-warm.sql.
 -- Replace <PUSH_CRON_SECRET> with the value set on Render, then run:
 --
