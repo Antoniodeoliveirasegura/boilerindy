@@ -9,7 +9,7 @@
 // If the column is missing, run db/supabase-admin-users.sql in Supabase SQL Editor first.
 
 import 'dotenv/config'
-import { createClient } from '@supabase/supabase-js'
+import { createServerClient, dataApiFromEnv } from '../src/dataApi.mjs'
 import { confirmWriteTarget } from './lib/confirmTarget.mjs'
 
 function parseArgs(argv) {
@@ -40,9 +40,8 @@ if (!supabaseUrl || !supabaseServiceKey) {
   process.exit(1)
 }
 
-const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: { autoRefreshToken: false, persistSession: false },
-})
+// The tables go where the server's do: DATA_API_URL when it is set (src/dataApi.mjs).
+const supabase = createServerClient({ supabaseUrl, serviceKey: supabaseServiceKey, dataApi: dataApiFromEnv(process.env) })
 
 const { data: user, error: lookupError } = await supabase
   .from('users')

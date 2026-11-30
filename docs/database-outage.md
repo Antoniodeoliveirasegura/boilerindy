@@ -74,7 +74,8 @@ Micro compute is still the lasting fix.
   `{"ok":true}` when the API can read the database, and 503 with code
   `database_unavailable` when it cannot. `GET /api/health` never touches the
   database and stays 200 through an outage; it is the keep-warm probe, not a
-  health check of the database.
+  health check of the database. With `DATA_API_URL` set, the probe reads the
+  data API's database, where the tables are ([data-api.md](data-api.md)).
 - The Render log has one line a minute while it lasts:
   `[database] unavailable (Supabase 522 Connection timed out) at GET /api/me: 14 request(s) answered 503 database_unavailable since the previous line`.
 - Sentry has the issue `database: unavailable` (one fingerprint), with an event

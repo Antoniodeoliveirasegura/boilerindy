@@ -92,6 +92,7 @@ Open `.env` and fill in the values:
 | `SUPABASE_URL` | Supabase dashboard → Settings → API → Project URL |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase dashboard → Settings → API → service_role key |
 | `SUPABASE_ANON_KEY` | Supabase dashboard → Settings → API → anon (public) key |
+| `DATA_API_URL`, `DATA_API_SERVICE_KEY` | Optional; leave both unset until the tables move off Supabase. Set together, the tables and RPCs go to the PostgREST at `<DATA_API_URL>/rest/v1/` (https, or http to localhost only) with that service_role key, while sign-in and the marketplace photos stay on Supabase; the admin scripts follow. One without the other stops the server at boot. See [docs/data-api.md](docs/data-api.md) |
 | `SESSION_SECRET` | Any long random string (e.g. `openssl rand -hex 32`) |
 | `GROQ_API_KEY` | [console.groq.com](https://console.groq.com) → API Keys (starts with `gsk_`). This is Groq, not xAI's Grok. Optional `GROQ_MODEL` picks the model (default `openai/gpt-oss-120b`); optional `GROQ_FALLBACK_MODEL` is retried once when that model answers 429 or a 5xx (default `openai/gpt-oss-20b`, empty turns it off) |
 | `PORT` | Leave as `3000` |
