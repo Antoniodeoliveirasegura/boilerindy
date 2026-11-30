@@ -303,8 +303,10 @@ still counts replies from blocked users, whose text the thread leaves out.
 ## What the Privacy page says
 
 The "Reports and blocking" section of the Privacy policy
-(`boilerindy-react/src/pages/Privacy.tsx`, pinned by `Privacy.test.tsx`) makes
-promises that only this code can keep, so change them together. The ones that
+(`boilerindy-react/src/pages/Privacy.tsx`, pinned by `Privacy.test.tsx`) and the
+Delete account page (`boilerindy-react/src/pages/DeleteAccount.tsx`, pinned by
+`DeleteAccount.test.tsx`) make promises that only this code can keep, so change
+them together. The ones that
 live in the schema and the routes are pinned by `test/reportsPrivacy.test.mjs`,
 and the retention window by `test/retentionJobs.test.mjs`; each fails when one
 stops being true:
@@ -332,10 +334,16 @@ stops being true:
 - **Blocks.** A block goes when its owner unblocks (`DELETE
   /api/me/blocks/:userId`) and when either account is deleted (both columns of
   `blocked_users` cascade). Nothing tells the blocked student.
+- **On account deletion.** The Delete account page lists the reports a student
+  filed and the students they blocked among what goes (both cascade from
+  `users`), and names a report filed about the deleted account or its posts as
+  the one thing that stays, until an admin closes it and for 12 months after
+  (`target_id` has no foreign key, so deleting the account does not reach it).
 
 To change how long reports are kept, change the interval in both jobs, the
-"12 months" in the policy sentence and its pin in `test/retentionJobs.test.mjs`,
-the word in the retention bullet above, and the page's "Last updated" date.
+"12 months" in the Privacy sentence and in the Delete account page's "What we
+keep" with their pins in `test/retentionJobs.test.mjs`, the word in the
+retention bullet above, and the Privacy page's "Last updated" date.
 Re-run `db/supabase-retention.sql` in the SQL Editor afterwards: the jobs are
 not applied by a deploy, and a job that is not scheduled deletes nothing, so
 the policy would promise a deletion that never happens.

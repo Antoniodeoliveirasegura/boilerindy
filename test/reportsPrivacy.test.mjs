@@ -5,16 +5,18 @@ import { readdirSync, readFileSync } from 'node:fs'
 // The Privacy page's "Reports and blocking" section promises things only the
 // database and the routes can keep: a report is deleted with the account that
 // filed it, nothing a student can call returns who filed one, and a block goes
-// when either account does. (The 12 month window for a closed report is pinned
-// to its job in test/retentionJobs.test.mjs.) These tests pin each promise to
-// the code, the way that file pins the analytics window, so a change to the code
-// has to change the policy with it (see docs/moderation.md, "What the Privacy
-// page says").
+// when either account does. The Delete account page repeats the two cascades in
+// its "What gets deleted" list. (The 12 month window for a closed report is
+// pinned to its job in test/retentionJobs.test.mjs.) These tests pin each
+// promise to the code, the way that file pins the analytics window, so a change
+// to the code has to change the policy with it (see docs/moderation.md, "What
+// the Privacy page says").
 
 const ROOT = new URL('../', import.meta.url)
 const read = (path) => readFileSync(new URL(path, ROOT), 'utf8')
-// The page wraps its text across lines, so compare it with the whitespace folded.
+// The pages wrap their text across lines, so compare it with the whitespace folded.
 const policy = read('boilerindy-react/src/pages/Privacy.tsx').replace(/\s+/g, ' ')
+const deletePage = read('boilerindy-react/src/pages/DeleteAccount.tsx').replace(/\s+/g, ' ')
 
 // The columns of one CREATE TABLE statement: everything up to its closing ");".
 function columnsOf(sql, table) {
@@ -46,6 +48,8 @@ test('a report is deleted with the account that filed it, and outlives what it w
     policy,
     /It is also deleted with the account that filed it, and removing the content it was about does not delete it\./,
   )
+  // The Delete account page lists the reports a student filed among what goes.
+  assert.match(deletePage, /the reports you filed about other students or their posts/)
 })
 
 test('a block is deleted with either account, and by unblocking', () => {
@@ -54,6 +58,8 @@ test('a block is deleted with either account, and by unblocking', () => {
   assert.match(blocks, /blocked_id UUID NOT NULL REFERENCES users\(id\) ON DELETE CASCADE/)
   assert.match(read('src/routes/blocks.mjs'), /router\.delete\('\/api\/me\/blocks\/:userId'/)
   assert.match(policy, /the block is deleted when you unblock them or when either account is deleted\./)
+  // The Delete account page lists the students a student blocked among what goes.
+  assert.match(deletePage, /the students you blocked/)
 })
 
 test('no server code deletes a report, so the retention job is the only delete', () => {
