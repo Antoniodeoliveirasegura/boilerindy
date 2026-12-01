@@ -61,8 +61,8 @@ What follows the tables:
 Setting up the data API itself (the database, PostgREST, and the roles `anon`,
 `authenticated`, `service_role` and `authenticator`) and copying the rows
 across are separate steps, done before the variables are set.
-[aws-data-api.md](aws-data-api.md) is the runbook for the one on AWS: RDS
-behind PostgREST at `https://data.boilerindy.app`.
+[aws-data-api.md](aws-data-api.md) is the runbook for the one on AWS:
+Postgres and PostgREST on one EC2 instance at `https://data.boilerindy.app`.
 
 ## Checking it after setting them
 
