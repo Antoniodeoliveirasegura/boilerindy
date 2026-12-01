@@ -192,22 +192,34 @@ open. About 15 minutes:
    `data-api.sh counts supabase` with `data-api.sh counts`: the busy tables
    (`user_sessions`, `calendar_items`, `users`, `push_deliveries`) should
    match, or differ only by rows written in the gap.
-5. Add both variables to the local `.env` as well: the admin scripts in
-   `scripts/` follow them.
+5. The admin scripts in `scripts/` follow both variables too. Keep them in
+   `~/.local/share/boilerindy-data-api/data-api.env` (`data-api.sh env-file`)
+   and run a script with
+   `node --env-file=$HOME/.local/share/boilerindy-data-api/data-api.env scripts/<name>.mjs`;
+   in `.env` they would point `pnpm run dev` at production's tables as well.
 
 **Done** after a day of clean Render logs (no `[database]` or `[unhandled]`
 lines), working sign-ins and a green UptimeRobot monitor.
 
 **Rolling back**, in the first hours: unset both variables on Render, and the
-API reads Supabase again at once. Rows written to the instance since the
-cutover are not on Supabase: copy the changed tables back (`pg_dump
---data-only` through the tunnel) before leaving it for good.
+API reads Supabase again at once. If Supabase's Data API has been switched off
+since (Integrations, Data API), switch it back on first, or those reads fail
+too. Rows written to the instance since the cutover are not on Supabase: copy
+the changed tables back (`pg_dump --data-only` through the tunnel) before
+leaving it for good.
 
 ## Running it
 
 - **Health.** `data-api.sh probe` from anywhere; on the instance,
   `data-api.sh run 'systemctl is-active postgresql-boilerindy postgrest caddy'`
-  and `data-api.sh run 'journalctl -u postgrest -u caddy -n 50 --no-pager'`.
+  and `data-api.sh run 'journalctl -u postgrest -u postgresql-boilerindy -n 50 --no-pager'`.
+  Keep Caddy's journal out of `run`, whose output Systems Manager keeps: an
+  error line there carries the failed request's headers, the `apikey` header
+  with the service key among them (Caddy hides only `Authorization` and the
+  cookies), so read it in `data-api.sh shell` if you must. The health check's
+  `pg_isready` runs as root, so Postgres logs `FATAL: role "root" does not
+  exist` every 5 minutes; that line is noise. What to do when something is
+  down: [database-outage.md](database-outage.md#recovering).
 - **Restart.** `data-api.sh run 'systemctl restart postgrest'` (or `caddy`,
   or `postgresql-boilerindy`); the whole instance with `systemctl reboot`,
   about a minute.
