@@ -1,22 +1,34 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js'
+import { createServerClient, dataApiFromEnv } from '../src/dataApi.mjs'
 import {
   INGEST_LABEL,
   INGEST_SLOT,
+  KEEP_ALIVE_LABEL,
+  KEEP_ALIVE_SLOT,
   RESYNC_LABEL,
   RESYNC_SLOT,
   nextSlotAfter,
+  pingSupabaseAuth,
   startScheduledJobs,
 } from '../src/scheduledJobs.mjs'
 
-// The in-process re-sync and ingest (SCHEDULED_JOBS_IN_PROCESS): a fake clock
-// and a fake schedule record each timer, so a test moves the clock and fires a
-// slot by hand; nothing waits on a real clock.
+// The in-process re-sync, ingest and Supabase keep-alive
+// (SCHEDULED_JOBS_IN_PROCESS): a fake clock and a fake schedule record each
+// timer, so a test moves the clock and fires a slot by hand; nothing waits on a
+// real clock, and the keep-alive's Supabase Auth is a fake too, except in the
+// one test that sends it through the real supabase-js client.
 
 const at = (iso) => Date.parse(iso)
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+
+// The one user Auth hands back: nothing of it may reach a log line.
+const STUDENT = { id: '11111111-1111-4111-8111-111111111111', email: 'student@purdue.edu', aud: 'authenticated' }
+const oneUser = async () => ({ data: { users: [STUDENT], aud: 'authenticated', nextPage: 2, lastPage: 412, total: 412 }, error: null })
 
 function fakeClock(iso) {
   let nowMs = at(iso)
@@ -25,7 +37,23 @@ function fakeClock(iso) {
     set: (next) => {
       nowMs = at(next)
     },
+    advance: (ms) => {
+      nowMs += ms
+    },
   }
+}
+
+// The server's Supabase client, cut down to the one Auth call the keep-alive
+// makes: each call is recorded, moves the clock on by `authMs`, as Auth's
+// answer would take that long, and resolves with `answer`'s result.
+function fakeSupabase({ clock, answer = oneUser, authMs = 0 } = {}) {
+  const calls = []
+  const listUsers = async (params) => {
+    calls.push(params)
+    clock?.advance(authMs)
+    return answer(params)
+  }
+  return { calls, client: { auth: { admin: { listUsers } } } }
 }
 
 // Each job re-arms its timer with the same function, so a timer's `fn` says
@@ -59,20 +87,24 @@ const settle = () => new Promise((resolve) => setImmediate(resolve))
 const quietHour = async () => ({ status: 200, body: { ok: true, scanned: 3, due: 0, durationMs: 12 } })
 const ingested = async () => ({ status: 200, body: { ok: true } })
 
-// Starts both jobs at `iso` and hands back what a test needs to drive them.
-function started(iso, { runResync = quietHour, runIngest = ingested } = {}) {
+// Starts the three jobs at `iso` and hands back what a test needs to drive them.
+function started(iso, { runResync = quietHour, runIngest = ingested, answer = oneUser, authMs = 0 } = {}) {
   const clock = fakeClock(iso)
   const { timers, schedule, cancel, armed, fire } = fakeTimers()
   const { lines, log } = fakeLog()
-  const stop = startScheduledJobs({ runResync, runIngest, log, now: clock.now, schedule, cancel })
-  const [resyncTimer, ingestTimer] = timers
+  const auth = fakeSupabase({ clock, answer, authMs })
+  const stop = startScheduledJobs({ runResync, runIngest, supabase: auth.client, log, now: clock.now, schedule, cancel })
+  const [resyncTimer, ingestTimer, keepAliveTimer] = timers
+  const drive = (timer) => ({ fn: timer.fn, armed: () => armed(timer.fn), fire: () => fire(armed(timer.fn)[0]) })
   return {
     clock,
     timers,
     lines,
     stop,
-    resync: { fn: resyncTimer.fn, armed: () => armed(resyncTimer.fn), fire: () => fire(armed(resyncTimer.fn)[0]) },
-    ingest: { fn: ingestTimer.fn, armed: () => armed(ingestTimer.fn), fire: () => fire(armed(ingestTimer.fn)[0]) },
+    authCalls: auth.calls,
+    resync: drive(resyncTimer),
+    ingest: drive(ingestTimer),
+    keepAlive: drive(keepAliveTimer),
   }
 }
 
@@ -103,15 +135,39 @@ test('the slots are the pg_cron ones, in UTC: minute 17 of every hour, and 00:41
   ])
 })
 
+test('the keep-alive slot is 05:23 UTC every day, so no day of the winter break goes without one', () => {
+  assert.deepEqual(KEEP_ALIVE_SLOT, { everyMs: DAY, atMs: 5 * HOUR + 23 * MINUTE })
+  for (const [now, next] of [
+    ['2026-12-01T05:22:59.999Z', '2026-12-01T05:23:00.000Z'],
+    // On the slot itself the next one is a day out, never now.
+    ['2026-12-01T05:23:00.000Z', '2026-12-02T05:23:00.000Z'],
+    ['2026-12-01T20:00:00.000Z', '2026-12-02T05:23:00.000Z'],
+    ['2026-12-31T23:59:00.000Z', '2027-01-01T05:23:00.000Z'],
+  ]) {
+    assert.equal(new Date(nextSlotAfter(at(now), KEEP_ALIVE_SLOT)).toISOString(), next, now)
+  }
+  // Dec 18 to Jan 10, the winter break and the day before it: a slot every day.
+  const slots = []
+  for (let ms = nextSlotAfter(at('2026-12-18T00:00:00.000Z'), KEEP_ALIVE_SLOT); ms < at('2027-01-11T00:00:00.000Z'); ms = nextSlotAfter(ms, KEEP_ALIVE_SLOT)) {
+    slots.push(new Date(ms).toISOString())
+  }
+  assert.equal(slots.length, 24)
+  assert.equal(slots[0], '2026-12-18T05:23:00.000Z')
+  assert.equal(slots.at(-1), '2027-01-10T05:23:00.000Z')
+  assert.ok(slots.every((iso) => iso.endsWith('T05:23:00.000Z')))
+})
+
 test('the timers wait for the next slot, never hold the process open, and one line says what runs when', () => {
-  const { timers, lines } = started('2026-11-30T10:20:00.000Z')
-  assert.deepEqual(timers.map((t) => t.ms), [57 * MINUTE, 2 * HOUR + 21 * MINUTE])
+  const { timers, lines, authCalls } = started('2026-11-30T10:20:00.000Z')
+  assert.deepEqual(timers.map((t) => t.ms), [57 * MINUTE, 2 * HOUR + 21 * MINUTE, 19 * HOUR + 3 * MINUTE])
   assert.ok(timers.every((t) => t.unrefed), 'the timers never hold the process open')
   assert.deepEqual(lines.log, [
-    '[scheduled-jobs] in-process re-sync and ingest on: the source re-sync at minute 17 of every hour, next 11:17 UTC; ' +
-      'the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next 12:41 UTC',
+    '[scheduled-jobs] in-process re-sync, ingest and keep-alive on: the source re-sync at minute 17 of every hour, next 11:17 UTC; ' +
+      'the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next 12:41 UTC; ' +
+      'the Supabase Auth keep-alive at 05:23 UTC every day',
   ])
   assert.deepEqual(lines.error, [])
+  assert.deepEqual(authCalls, [], 'starting calls nothing; the first keep-alive waits for its slot')
 })
 
 test('each slot runs its job with the label its warnings carry, then waits for the same slot again', async () => {
@@ -252,28 +308,112 @@ test('every re-sync from the timer leaves a line: a quiet hour and a run the rou
   assert.deepEqual(jobs.lines.error, [])
 })
 
-test('the stop function cancels both timers, a re-armed one too', async () => {
+test('at 05:23 UTC the keep-alive reads one user through Supabase Auth, logs how long Auth took and nothing of the user, then waits a day', async () => {
+  const jobs = started('2026-12-01T10:20:00.000Z', { authMs: 182 })
+  jobs.clock.set('2026-12-02T05:23:00.000Z')
+  jobs.keepAlive.fire()
+  await settle()
+  assert.deepEqual(jobs.authCalls, [{ page: 1, perPage: 1 }])
+  assert.deepEqual(jobs.lines.log.slice(1), ['[keep-alive] Supabase Auth answered in 182 ms'])
+  assert.deepEqual(jobs.lines.error, [])
+  assert.deepEqual(jobs.keepAlive.armed().map((t) => t.ms), [DAY], 'the next one at 05:23 tomorrow')
+  const logged = JSON.stringify(jobs.lines)
+  for (const value of [STUDENT.id, STUDENT.email]) assert.ok(!logged.includes(value), `no log line carries ${value}`)
+  // The re-sync and the ingest keep their own slots.
+  assert.equal(jobs.resync.armed().length, 1)
+  assert.equal(jobs.ingest.armed().length, 1)
+  assert.equal(KEEP_ALIVE_LABEL, '[keep-alive] Supabase Auth')
+})
+
+test('a keep-alive that Supabase Auth refuses, or that never reaches it, logs the reason as an error, and the next day runs as usual', async () => {
+  const answers = [
+    async () => ({ data: { users: [] }, error: new AuthApiError('Invalid API key', 401, undefined) }),
+    async () => ({ data: { users: [] }, error: new AuthRetryableFetchError('fetch failed', 0) }),
+    async () => ({ data: { users: [] }, error: new AuthRetryableFetchError('Service Unavailable', 503) }),
+    // supabase-js throws only what it cannot turn into an Auth error.
+    async () => {
+      throw new SyntaxError('Unexpected end of JSON input')
+    },
+    oneUser,
+  ]
+  const jobs = started('2026-12-01T10:20:00.000Z', { answer: () => answers.shift()(), authMs: 40 })
+  for (const day of ['02', '03', '04', '05', '06']) {
+    jobs.clock.set(`2026-12-${day}T05:23:00.000Z`)
+    jobs.keepAlive.fire()
+    await settle()
+  }
+  assert.equal(jobs.authCalls.length, 5, 'every day has its turn, after a failure too')
+  assert.deepEqual(jobs.lines.error, [
+    '[keep-alive] Supabase Auth failed: Invalid API key (HTTP 401)',
+    '[keep-alive] Supabase Auth failed: fetch failed',
+    '[keep-alive] Supabase Auth failed: Service Unavailable (HTTP 503)',
+    '[keep-alive] Supabase Auth failed: Unexpected end of JSON input',
+  ])
+  assert.deepEqual(jobs.lines.log.slice(1), ['[keep-alive] Supabase Auth answered in 40 ms'])
+  assert.deepEqual(jobs.keepAlive.armed().map((t) => t.ms), [DAY])
+})
+
+test('the keep-alive goes to Supabase Auth with the service role key, never to the data API, which has only the tables', async () => {
+  const requests = []
+  const fetchImpl = async (input, init = {}) => {
+    const headers = new Headers(init.headers)
+    requests.push({ method: init.method ?? 'GET', url: String(input), apikey: headers.get('apikey'), authorization: headers.get('authorization') })
+    return new Response(JSON.stringify({ users: [STUDENT], aud: 'authenticated' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'x-total-count': '412' },
+    })
+  }
+  // The real client the server builds, with the data API set as in production.
+  const dataApi = dataApiFromEnv({ DATA_API_URL: 'https://data.example.com', DATA_API_SERVICE_KEY: 'data-api-service-key-for-tests' })
+  const supabase = createServerClient({ supabaseUrl: 'https://abcdefghijkl.supabase.co', serviceKey: 'supabase-service-role-key-for-tests', dataApi, fetchImpl })
+  const { lines, log } = fakeLog()
+  const result = await pingSupabaseAuth({ supabase, log })
+  assert.equal(result.ok, true)
+  assert.deepEqual(
+    requests.map((r) => [r.method, r.url]),
+    [['GET', 'https://abcdefghijkl.supabase.co/auth/v1/admin/users?page=1&per_page=1']],
+  )
+  assert.deepEqual(
+    [requests[0].apikey, requests[0].authorization],
+    ['supabase-service-role-key-for-tests', 'Bearer supabase-service-role-key-for-tests'],
+  )
+  assert.equal(lines.log.length, 1)
+  assert.match(lines.log[0], /^\[keep-alive\] Supabase Auth answered in \d+ ms$/)
+  assert.deepEqual(lines.error, [])
+})
+
+test('the stop function cancels the three timers, a re-armed one too', async () => {
   const jobs = started('2026-11-30T10:20:00.000Z')
   jobs.clock.set('2026-11-30T11:17:00.000Z')
   jobs.resync.fire()
   await settle()
+  jobs.clock.set('2026-12-01T05:23:00.000Z')
+  jobs.keepAlive.fire()
+  await settle()
   jobs.stop()
   assert.deepEqual(jobs.resync.armed(), [])
   assert.deepEqual(jobs.ingest.armed(), [])
+  assert.deepEqual(jobs.keepAlive.armed(), [])
   assert.ok(jobs.timers.filter((t) => !t.fired).every((t) => t.cancelled))
 })
 
-test('it refuses to start without both runners', () => {
-  assert.throws(() => startScheduledJobs({ runResync: async () => {} }), /needs runResync and runIngest/)
-  assert.throws(() => startScheduledJobs({ runIngest: async () => {} }), /needs runResync and runIngest/)
+test('it refuses to start without both runners and the Supabase client', () => {
+  const { client: supabase } = fakeSupabase()
+  const run = async () => {}
+  for (const missing of [{ runIngest: run, supabase }, { runResync: run, supabase }, { runResync: run, runIngest: run }, { runResync: run, runIngest: run, supabase: {} }]) {
+    assert.throws(() => startScheduledJobs(missing), /needs runResync, runIngest and the Supabase client/)
+  }
 })
 
 test('the switch is off unless set: server.mjs starts the jobs only behind SCHEDULED_JOBS_IN_PROCESS, and .env.example ships it off', () => {
   const server = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
   const calls = server.split('\n').filter((line) => line.includes('startScheduledJobs(') && !line.startsWith('import '))
   assert.deepEqual(calls, [
-    "  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest })",
+    "  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, supabase })",
   ])
+  // The keep-alive's client is the server's one client, whose Auth calls go to
+  // Supabase whatever DATA_API_URL says.
+  assert.ok(server.includes('const supabase = createServerClient({ supabaseUrl, serviceKey: supabaseServiceKey, dataApi })'))
   // Only on, 1 or true turn a switch on: unset, a typo or `off` leave it off.
   assert.ok(server.includes("const envSwitch = (name) => ['on', '1', 'true'].includes(String(process.env[name] || '').trim().toLowerCase())"))
   const example = readFileSync(new URL('../.env.example', import.meta.url), 'utf8')

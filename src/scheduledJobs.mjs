@@ -21,16 +21,31 @@
 // them again at any time. A call from both at once is safe: each job holds one
 // lock per process, shared by its route and its timer, and the second caller
 // is answered 409. See docs/scheduled-jobs-in-process.md.
+//
+// A third job keeps Supabase awake. Since 2026-12-01 the tables live on the
+// AWS data API (DATA_API_URL, docs/aws-data-api.md), so only sign-ins
+// (Supabase Auth) and photo uploads (Supabase Storage) still reach Supabase's
+// database, and Supabase pauses a Free plan project that shows too little
+// database activity over a week. A quiet week, such as the winter break, would
+// leave sign-in down until someone restored the project. So every day at 05:23
+// UTC the server asks Supabase Auth for the first page of users, one user
+// long: GoTrue reads it from auth.users. It goes through Auth because
+// supabase-js sends Auth to SUPABASE_URL whatever DATA_API_URL says
+// (src/dataApi.mjs), while Supabase's own Data API (/rest/v1/) is to be
+// switched off.
 
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
+const DAY_MS = 24 * HOUR_MS
 
 // A slot comes every `everyMs` from the Unix epoch, `atMs` past it.
 export const RESYNC_SLOT = Object.freeze({ everyMs: HOUR_MS, atMs: 17 * MINUTE_MS }) // '17 * * * *'
 export const INGEST_SLOT = Object.freeze({ everyMs: 6 * HOUR_MS, atMs: 41 * MINUTE_MS }) // '41 */6 * * *'
+export const KEEP_ALIVE_SLOT = Object.freeze({ everyMs: DAY_MS, atMs: 5 * HOUR_MS + 23 * MINUTE_MS }) // '23 5 * * *'
 
 export const RESYNC_LABEL = '[resync] in-process run'
 export const INGEST_LABEL = '[campus-events] in-process run'
+export const KEEP_ALIVE_LABEL = '[keep-alive] Supabase Auth'
 
 /**
  * The first slot strictly after `nowMs`, in epoch milliseconds.
@@ -59,25 +74,61 @@ function ingestLine({ status } = {}) {
 }
 
 /**
- * Starts both jobs on timers that fire at their slots. Each runner is called
- * with `{ source }`, the label its warnings and errors carry, and resolves to
- * the route's `{ status, body }`. A run still going when its next slot comes
- * is skipped, not stacked; one that throws is logged with its label, and the
- * next slot runs as usual. The timers are unref'd, so they never hold the
+ * The keep-alive's one read: the first page of Supabase Auth's users, one
+ * user long, which GoTrue reads from auth.users in Supabase's database. Logs
+ * one line, how long Auth took to answer or the error's message, and nothing
+ * from the user it read. Resolves either way; it never throws.
+ *
+ * @param {object}   options
+ * @param {object}   options.supabase  the server's client (createServerClient in src/dataApi.mjs)
+ * @param {object}   [options.log]     console by default
+ * @param {Function} [options.now]     Date.now by default
+ * @returns {Promise<{ ok: boolean, ms: number }>}
+ */
+export async function pingSupabaseAuth({ supabase, log = console, now = Date.now }) {
+  const started = now()
+  let error = null
+  try {
+    // supabase-js answers an Auth failure with `error` and throws only
+    // anything else, such as a body it cannot read.
+    const answer = await supabase.auth.admin.listUsers({ page: 1, perPage: 1 })
+    error = answer.error
+  } catch (thrown) {
+    error = thrown ?? new Error('no reason given')
+  }
+  const ms = now() - started
+  if (!error) {
+    log.log(`${KEEP_ALIVE_LABEL} answered in ${ms} ms`)
+    return { ok: true, ms }
+  }
+  // A status of 0 is supabase-js's mark for a request that never got an answer.
+  const status = Number.isInteger(error.status) && error.status > 0 ? ` (HTTP ${error.status})` : ''
+  log.error(`${KEEP_ALIVE_LABEL} failed: ${error.message || error}${status}`)
+  return { ok: false, ms }
+}
+
+/**
+ * Starts the three jobs on timers that fire at their slots. The re-sync and
+ * ingest runners are called with `{ source }`, the label their warnings and
+ * errors carry, and resolve to the route's `{ status, body }`; the keep-alive
+ * logs its own line (pingSupabaseAuth). A run still going when its next slot
+ * comes is skipped, not stacked; one that throws is logged with its label, and
+ * the next slot runs as usual. The timers are unref'd, so they never hold the
  * process open on shutdown.
  *
  * @param {object}   options
  * @param {Function} options.runResync  the runner createSourcesRouter exposes as `router.runResync`
  * @param {Function} options.runIngest  the runner createCampusEventsRouter exposes as `router.runIngest`
+ * @param {object}   options.supabase   the server's client, for the keep-alive
  * @param {object}   [options.log]      console by default
  * @param {Function} [options.now]      Date.now by default
  * @param {Function} [options.schedule] setTimeout by default; the tests hand in a fake
  * @param {Function} [options.cancel]   clearTimeout by default
- * @returns {() => void} stops both timers
+ * @returns {() => void} stops the three timers
  */
-export function startScheduledJobs({ runResync, runIngest, log = console, now = Date.now, schedule = setTimeout, cancel = clearTimeout }) {
-  if (typeof runResync !== 'function' || typeof runIngest !== 'function') {
-    throw new Error('startScheduledJobs needs runResync and runIngest')
+export function startScheduledJobs({ runResync, runIngest, supabase, log = console, now = Date.now, schedule = setTimeout, cancel = clearTimeout }) {
+  if (typeof runResync !== 'function' || typeof runIngest !== 'function' || typeof supabase?.auth?.admin?.listUsers !== 'function') {
+    throw new Error('startScheduledJobs needs runResync, runIngest and the Supabase client')
   }
   const turn = ({ label, run, line }) => {
     let running = false
@@ -122,12 +173,15 @@ export function startScheduledJobs({ runResync, runIngest, log = console, now = 
   }
   const resync = onSlots({ label: RESYNC_LABEL, slot: RESYNC_SLOT, run: runResync, line: resyncLine })
   const ingest = onSlots({ label: INGEST_LABEL, slot: INGEST_SLOT, run: runIngest, line: ingestLine })
+  const keepAlive = onSlots({ label: KEEP_ALIVE_LABEL, slot: KEEP_ALIVE_SLOT, run: () => pingSupabaseAuth({ supabase, log, now }), line: () => null })
   log.log(
-    `[scheduled-jobs] in-process re-sync and ingest on: the source re-sync at minute 17 of every hour, next ${clockUtc(resync.first)} UTC; ` +
-      `the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next ${clockUtc(ingest.first)} UTC`,
+    `[scheduled-jobs] in-process re-sync, ingest and keep-alive on: the source re-sync at minute 17 of every hour, next ${clockUtc(resync.first)} UTC; ` +
+      `the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next ${clockUtc(ingest.first)} UTC; ` +
+      'the Supabase Auth keep-alive at 05:23 UTC every day',
   )
   return () => {
     resync.stop()
     ingest.stop()
+    keepAlive.stop()
   }
 }
