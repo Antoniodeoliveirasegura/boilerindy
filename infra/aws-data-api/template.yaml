@@ -581,12 +581,21 @@ Resources:
 
           # Caddy waits until DomainName points here, so its first certificate
           # request can pass rather than use up Let's Encrypt's failure allowance.
+          # It asks a public resolver: the VPC's resolver keeps a "no such name"
+          # for up to 30 minutes (the zone's SOA minimum) after the record exists.
           cat > /usr/local/sbin/wait-for-dns <<'SCRIPT'
           #!/bin/bash
           set -uo pipefail
           token=$(curl -sf -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
           ip=$(curl -sf -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/public-ipv4)
-          until getent ahostsv4 "$1" | awk '{ print $1 }' | grep -qxF "$ip"; do
+          resolve() {
+            if command -v dig >/dev/null; then
+              dig +short +time=3 +tries=1 A "$1" @1.1.1.1
+            else
+              getent ahostsv4 "$1" | awk '{ print $1 }'
+            fi
+          }
+          until resolve "$1" | grep -qxF "$ip"; do
             sleep 30
           done
           SCRIPT

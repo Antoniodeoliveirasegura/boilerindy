@@ -109,7 +109,11 @@ minutes, most of it the instance's first boot:
 - Confirm the SNS subscription in the email AWS sends to `ALARM_EMAIL`.
 - In Cloudflare, add an A record `data` pointing at the stack's `PublicIp`
   output, **DNS only** (never proxied, like the rest of boilerindy.app). Caddy
-  waits for the record, then gets its certificate on its own.
+  waits for the record (asking 1.1.1.1), then gets its certificate on its own.
+  A resolver that looked the name up before the record existed keeps "no such
+  name" for up to 30 minutes (the zone's SOA minimum): on 2026-12-01 the VPC's
+  resolver and the Mac's VPN DNS both did, so add the record first and test
+  with `curl --resolve data.boilerindy.app:443:<PublicIp>` meanwhile.
 
 ### 3. The database
 
