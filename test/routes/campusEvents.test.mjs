@@ -52,7 +52,7 @@ function campusEventsTable({ upsert = () => ({ error: null }) } = {}) {
 }
 
 async function withApp(
-  { cronSecret = CRON_SECRET, engageEnabled = false, downtownEnabled = false, libraryEnabled = false, classify = null, table = campusEventsTable(), directory = { ok: true, clubs: [] }, gate, now = NOW } = {},
+  { cronSecret = CRON_SECRET, engageEnabled = false, downtownEnabled = false, libraryEnabled = false, classify = null, table = campusEventsTable(), directory = { ok: true, clubs: [] }, gate, now = NOW, answers = {} } = {},
   run,
 ) {
   const supabase = fakeSupabase({ campus_events: table })
@@ -65,6 +65,8 @@ async function withApp(
     fetched.push(hostname)
     fetchedUrls.push(String(url))
     if (gate) await gate(hostname)
+    // A host's own answer for this test, in place of its fixture.
+    if (answers[hostname]) return answers[hostname]()
     if (!BODIES[hostname]) throw new Error(`unexpected fetch of ${url}`)
     const type = CALENDAR_FILE_HOSTS.includes(hostname) ? 'text/calendar' : 'application/json'
     return new Response(BODIES[hostname], { status: 200, headers: { 'content-type': type } })
@@ -444,6 +446,45 @@ test('a run with CAMPUS_EVENTS_DOWNTOWN on before README step 49 skips the park 
     assert.deepEqual(supabase.queriesOf('campus_events').map((q) => operation(q.chain)), ['upsert', 'upsert', 'delete', 'delete', 'delete', 'delete'])
   })
   assert.match(lines.at(-1), /^\[campus-events\] run: purdue_events=9 iu_events=8 purdueme=13 iu_athletics=3 wrsp_events=skipped indypl_central=skipped, 32 rows, 32 upserted in \d+ ms$/)
+})
+
+test("a run's log line says why each source failed, on one line and cut short", async (t) => {
+  const lines = []
+  t.mock.method(console, 'log', (line) => lines.push(line))
+  const wrsp = JSON.parse(BODIES['whiteriverstatepark.org'])
+  // A challenge page in front of the library, as a firewall would answer.
+  const challenge = [
+    '<!DOCTYPE html>',
+    '<html lang="en-US">',
+    '<head>',
+    '    <title>Just a moment...</title>',
+    '    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">',
+    '    <meta name="robots" content="noindex,nofollow">',
+    '    <meta name="viewport" content="width=device-width,initial-scale=1">',
+    '</head>',
+  ].join('\n')
+  const answers = {
+    // The park's listings up to the window's end, with a second page behind them.
+    'whiteriverstatepark.org': () =>
+      Response.json({ ...wrsp, events: wrsp.events.filter((raw) => raw.start_date < '2026-12-24'), total_pages: 2 }),
+    'attend.indypl.org': () => new Response(challenge, { status: 403, headers: { 'content-type': 'text/html; charset=UTF-8' } }),
+  }
+  await withApp({ downtownEnabled: true, libraryEnabled: true, now: WRSP_NOW, answers }, async ({ call }) => {
+    const res = await call(PATH)
+    assert.equal(res.status, 200)
+    const failed = res.body.sources.filter((s) => s.enabled && !s.ok)
+    assert.deepEqual(failed.map((s) => [s.key, s.complete]), [['wrsp_events', false], ['indypl_central', false]])
+  })
+  // The library's error without its key, its lines joined, cut at 160 characters.
+  const reason =
+    'responded 403: <!DOCTYPE html> <html lang="en-US"> <head> <title>Just a moment...</title> ' +
+    '<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">...'
+  assert.equal(reason.length, 160)
+  // The park's 19 rows are written all the same; it is only not swept.
+  assert.equal(
+    lines.at(-1).replace(/ in \d+ ms$/, ''),
+    `[campus-events] run: purdue_events=9 iu_events=8 purdueme=13 iu_athletics=3 wrsp_events=failed (has more than 1 page) indypl_central=failed (${reason}), 51 rows, 51 upserted`,
+  )
 })
 
 // ── GET /api/campus-events/free-food (issue #366) ───────────────────────────
