@@ -188,7 +188,8 @@ Resources:
       Family: postgres17
       Description: BoilerIndy data API, pg_cron loaded and TLS required
       Parameters:
-        shared_preload_libraries: pg_stat_statements,pg_cron
+        # RDS's default for postgres17 is pg_stat_statements,pg_tle.
+        shared_preload_libraries: pg_stat_statements,pg_tle,pg_cron
         rds.force_ssl: '1'
       Tags:
         - Key: Name
@@ -198,10 +199,19 @@ Resources:
     Type: AWS::RDS::DBInstance
     DeletionPolicy: Snapshot
     UpdateReplacePolicy: Snapshot
+    Metadata:
+      cfn-lint:
+        config:
+          # cfn-lint's list of engine versions lags RDS: 17.12 is offered in
+          # us-west-2 (aws rds describe-db-engine-versions) but not on its list.
+          ignore_checks:
+            - E3691
     Properties:
       DBInstanceIdentifier: boilerindy-data
       Engine: postgres
-      EngineVersion: '17'
+      # The newest 17.x on 2026-12-01. RDS moves minor versions up itself in
+      # the maintenance window; a later deploy never moves it back.
+      EngineVersion: '17.12'
       DBInstanceClass: !Ref DbInstanceClass
       AllocatedStorage: '20'
       MaxAllocatedStorage: 50
@@ -465,6 +475,16 @@ Resources:
           ${DomainName} {
             encode zstd gzip
             handle_path /rest/v1/* {
+              # An UPDATE or DELETE with no filter (a query string of nothing
+              # but select, columns, order, limit, offset or on_conflict) is a
+              # bug that would change every row: refuse it, as pg-safeupdate
+              # does for Supabase's API, with the error PostgREST would send.
+              @unfiltered {
+                method DELETE PATCH
+                expression `{query}.matches("^((select|columns|order|limit|offset|on_conflict)=[^&]*(&|$))*$")`
+              }
+              header @unfiltered Content-Type application/json
+              respond @unfiltered `{"code":"21000","details":null,"hint":"Add a filter.","message":"UPDATE and DELETE need a filter here (the data API's stand-in for pg-safeupdate)"}` 400
               reverse_proxy 127.0.0.1:3000
             }
             handle {
