@@ -73,6 +73,7 @@ test('the codes clients depend on are pinned; board and advertiser keep their ex
   assert.deepEqual(codes.sort(), [
     'advertiser_schema_missing',
     'ai_opt_in_schema_missing',
+    'app_home_layout_schema_missing',
     'blocked_users_schema_missing',
     'board_schema_missing',
     'calendar_reminders_schema_missing',
