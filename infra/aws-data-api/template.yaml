@@ -556,7 +556,17 @@ Resources:
           mkdir -p /etc/caddy
           cat > /etc/caddy/Caddyfile <<'CONF'
           # No access log: supabase-js sends the service key in an apikey
-          # header, which Caddy would write to the log as is.
+          # header, which Caddy would write to the log as is. An error line
+          # (a request that fails, PostgREST down for one) carries the
+          # request's headers too: Caddy hides Authorization and the cookies
+          # itself, and the filter below deletes apikey from every log line.
+          {
+            log default {
+              format filter {
+                request>headers>Apikey delete
+              }
+            }
+          }
           ${DomainName} {
             encode zstd gzip
             handle_path /rest/v1/* {
@@ -636,7 +646,11 @@ Resources:
           export PATH=$PATH:/snap/bin
           problems=""
           note() { problems="$problems$1"$'\n'; }
-          /usr/lib/postgresql/17/bin/pg_isready -q -h /var/run/postgresql || note "Postgres is not accepting connections."
+          # As postgres, whose peer login succeeds: as root, every check left
+          # FATAL: role "root" does not exist in Postgres's log. setpriv, not
+          # runuser, since runuser writes two PAM lines to the journal a call.
+          setpriv --reuid=postgres --regid=postgres --init-groups \
+            /usr/lib/postgresql/17/bin/pg_isready -q -h /var/run/postgresql || note "Postgres is not accepting connections."
           curl -sf -o /dev/null --max-time 5 http://127.0.0.1:3001/ready || note "PostgREST is not ready (/ready on its admin port)."
           for mount in / /srv/postgres; do
             used=$(df --output=pcent "$mount" | tail -n 1 | tr -dc 0-9)
