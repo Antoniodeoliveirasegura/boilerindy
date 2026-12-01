@@ -1,61 +1,54 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  BoilerIndy data API: PostgreSQL 17 on Amazon RDS, private, behind PostgREST
-  and Caddy on one EC2 instance at https://<DomainName>/rest/v1/. Sign-in and
-  photos stay on Supabase. Runbook: docs/aws-data-api.md.
+  BoilerIndy data API: PostgreSQL 17, PostgREST and Caddy on one EC2 instance
+  at https://<DomainName>/rest/v1/, the database on its own encrypted volume
+  with hourly and daily snapshots. Sign-in and photos stay on Supabase.
+  Runbook: docs/aws-data-api.md.
 
-# Holds no secret. The RDS master password is RDS-managed in Secrets Manager;
-# PostgREST's JWT secret and the authenticator role's password are SecureString
-# parameters under ParameterPath, made once by create-secrets.sh before the
-# first deploy, and the instance reads them each time PostgREST starts.
+# Holds no secret. The postgres superuser's password, the authenticator role's
+# password and PostgREST's JWT secret are SecureString parameters under
+# ParameterPath, made by `data-api.sh secrets` before the first deploy. The
+# instance reads them at its first boot and each time PostgREST starts.
 
 Parameters:
   AvailabilityZone:
     Type: AWS::EC2::AvailabilityZone::Name
-    Description: Zone for the instance and the database. One zone, so no cross-zone traffic.
-  SecondAvailabilityZone:
-    Type: AWS::EC2::AvailabilityZone::Name
-    Description: A second zone, only because an RDS subnet group needs two. Nothing runs there.
+    Description: Zone for the instance and its database volume.
   AlarmEmail:
     Type: String
-    Description: Address the CloudWatch alarms are emailed to. Confirm the SNS email once.
+    Description: Address the alarms are emailed to. Confirm the SNS email once.
     AllowedPattern: '^[^@\s]+@[^@\s]+$'
   ImageId:
     Type: AWS::EC2::Image::Id
     Description: >-
-      Amazon Linux 2023 x86_64 AMI. deploy.sh passes the newest one at the first
-      deploy; later deploys keep it, since a new AMI would replace the instance.
+      Ubuntu 24.04 LTS, amd64. data-api.sh passes the newest at the first
+      deploy; later deploys keep it, since a new image replaces the instance.
   DomainName:
     Type: String
     Default: data.boilerindy.app
   InstanceType:
     Type: String
-    Default: t3a.nano
+    Default: t3a.micro
     Description: >-
       x86_64, because PostgREST's 14.x line (the major Supabase runs) ships its
-      static Linux build for x86-64 only.
-  DbInstanceClass:
-    Type: String
-    Default: db.t4g.micro
+      static Linux build for x86-64 only. 1 GB of memory for Postgres,
+      PostgREST and Caddy.
+  DataVolumeSize:
+    Type: Number
+    Default: 10
+    Description: GB for the database volume (the data was 30 MB on 2026-12-01).
   DbMaxRows:
     Type: Number
     Default: 1000
     Description: PostgREST db-max-rows, set to Supabase's Data API "Max rows".
-  DeletionProtection:
-    Type: String
-    Default: 'true'
-    AllowedValues: ['true', 'false']
-    Description: >-
-      RDS deletion protection. data-api.sh passes false for the first create,
-      so a failed create can roll back, and the runbook turns it on after.
   ParameterPath:
     Type: String
     Default: /boilerindy/data-api
     AllowedPattern: '^/[A-Za-z0-9/_-]+[A-Za-z0-9_-]$'
 
 Resources:
-  # Network: one public subnet for the instance, two private subnets (no route
-  # to the internet) for the database.
+  # Network: one public subnet. Postgres listens on localhost only, so nothing
+  # but Caddy's ports faces the network.
   Vpc:
     Type: AWS::EC2::VPC
     Properties:
@@ -87,7 +80,7 @@ Resources:
       AvailabilityZone: !Ref AvailabilityZone
       Tags:
         - Key: Name
-          Value: boilerindy-data-api-public
+          Value: boilerindy-data-api
 
   PublicRouteTable:
     Type: AWS::EC2::RouteTable
@@ -95,7 +88,7 @@ Resources:
       VpcId: !Ref Vpc
       Tags:
         - Key: Name
-          Value: boilerindy-data-api-public
+          Value: boilerindy-data-api
 
   PublicRoute:
     Type: AWS::EC2::Route
@@ -111,37 +104,7 @@ Resources:
       SubnetId: !Ref PublicSubnet
       RouteTableId: !Ref PublicRouteTable
 
-  # The two database subnets keep the VPC's main route table, which has only
-  # the local route.
-  DatabaseSubnetA:
-    Type: AWS::EC2::Subnet
-    Properties:
-      VpcId: !Ref Vpc
-      CidrBlock: 10.40.10.0/24
-      AvailabilityZone: !Ref AvailabilityZone
-      Tags:
-        - Key: Name
-          Value: boilerindy-data-api-db-a
-
-  DatabaseSubnetB:
-    Type: AWS::EC2::Subnet
-    Properties:
-      VpcId: !Ref Vpc
-      CidrBlock: 10.40.11.0/24
-      AvailabilityZone: !Ref SecondAvailabilityZone
-      Tags:
-        - Key: Name
-          Value: boilerindy-data-api-db-b
-
-  DatabaseSubnetGroup:
-    Type: AWS::RDS::DBSubnetGroup
-    Properties:
-      DBSubnetGroupDescription: BoilerIndy data API database, private subnets only
-      SubnetIds:
-        - !Ref DatabaseSubnetA
-        - !Ref DatabaseSubnetB
-
-  ApiSecurityGroup:
+  SecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupDescription: BoilerIndy data API, HTTPS from anywhere, HTTP for the ACME challenge only
@@ -161,91 +124,80 @@ Resources:
         - Key: Name
           Value: boilerindy-data-api
 
-  DatabaseSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupDescription: BoilerIndy database, Postgres from the data API instance only
-      VpcId: !Ref Vpc
-      SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: 5432
-          ToPort: 5432
-          SourceSecurityGroupId: !Ref ApiSecurityGroup
-          Description: Postgres from the data API instance (PostgREST, and the Session Manager tunnel)
-      SecurityGroupEgress:
-        - IpProtocol: '-1'
-          CidrIp: 127.0.0.1/32
-          Description: No outbound traffic
-      Tags:
-        - Key: Name
-          Value: boilerindy-data-api-db
-
-  # Database. The parameter group is attached at creation, so pg_cron is
-  # loaded from the first boot and needs no extra reboot.
-  DatabaseParameterGroup:
-    Type: AWS::RDS::DBParameterGroup
-    Properties:
-      Family: postgres17
-      Description: BoilerIndy data API, pg_cron loaded and TLS required
-      Parameters:
-        # RDS's default for postgres17 is pg_stat_statements,pg_tle.
-        shared_preload_libraries: pg_stat_statements,pg_tle,pg_cron
-        rds.force_ssl: '1'
-      Tags:
-        - Key: Name
-          Value: boilerindy-data-api
-
-  Database:
-    Type: AWS::RDS::DBInstance
+  # The database lives on its own volume, so it outlives the instance; the
+  # snapshot policy below backs it up, and deleting the stack leaves a final
+  # snapshot.
+  DataVolume:
+    Type: AWS::EC2::Volume
     DeletionPolicy: Snapshot
     UpdateReplacePolicy: Snapshot
-    Metadata:
-      cfn-lint:
-        config:
-          # cfn-lint's list of engine versions lags RDS: 17.12 is offered in
-          # us-west-2 (aws rds describe-db-engine-versions) but not on its list.
-          ignore_checks:
-            - E3691
     Properties:
-      DBInstanceIdentifier: boilerindy-data
-      Engine: postgres
-      # The newest 17.x on 2026-12-01. RDS moves minor versions up itself in
-      # the maintenance window; a later deploy never moves it back.
-      EngineVersion: '17.12'
-      DBInstanceClass: !Ref DbInstanceClass
-      AllocatedStorage: '20'
-      MaxAllocatedStorage: 50
-      StorageType: gp3
-      StorageEncrypted: true
-      MultiAZ: false
       AvailabilityZone: !Ref AvailabilityZone
-      PubliclyAccessible: false
-      DBSubnetGroupName: !Ref DatabaseSubnetGroup
-      VPCSecurityGroups:
-        - !Ref DatabaseSecurityGroup
-      DBParameterGroupName: !Ref DatabaseParameterGroup
-      MasterUsername: postgres
-      ManageMasterUserPassword: true
-      BackupRetentionPeriod: 7
-      PreferredBackupWindow: '08:00-08:30'
-      PreferredMaintenanceWindow: 'sun:09:00-sun:09:30'
-      AutoMinorVersionUpgrade: true
-      DeletionProtection: !Ref DeletionProtection
-      CopyTagsToSnapshot: true
-      EnablePerformanceInsights: false
+      Size: !Ref DataVolumeSize
+      VolumeType: gp3
+      Encrypted: true
       Tags:
         - Key: Name
-          Value: boilerindy-data-api
+          Value: boilerindy-data-api-database
+        - Key: boilerindy-backup
+          Value: database
 
-  # Read by the instance when PostgREST starts, so the instance does not wait
-  # for the database to exist before it boots.
-  DatabaseHostParameter:
+  # Snapshots of the database volume: every hour, kept a day, and every day at
+  # 09:00 UTC, kept a week. Postgres recovers from them as from a crash, since
+  # the data and the WAL are on the one volume.
+  SnapshotRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: dlm.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole'
+
+  SnapshotPolicy:
+    Type: AWS::DLM::LifecyclePolicy
+    Properties:
+      Description: BoilerIndy database volume hourly for a day and daily for a week
+      State: ENABLED
+      ExecutionRoleArn: !GetAtt SnapshotRole.Arn
+      PolicyDetails:
+        PolicyType: EBS_SNAPSHOT_MANAGEMENT
+        ResourceTypes:
+          - VOLUME
+        TargetTags:
+          - Key: boilerindy-backup
+            Value: database
+        Schedules:
+          - Name: hourly
+            CopyTags: true
+            CreateRule:
+              Interval: 1
+              IntervalUnit: HOURS
+            RetainRule:
+              Count: 24
+          - Name: daily
+            CopyTags: true
+            CreateRule:
+              Interval: 24
+              IntervalUnit: HOURS
+              Times:
+                - '09:00'
+            RetainRule:
+              Count: 7
+
+  # Read by PostgREST at each start, so changing DbMaxRows needs only a deploy
+  # and `data-api.sh run 'systemctl restart postgrest'`.
+  MaxRowsParameter:
     Type: AWS::SSM::Parameter
     Properties:
-      Name: !Sub '${ParameterPath}/db-host'
+      Name: !Sub '${ParameterPath}/db-max-rows'
       Type: String
-      Value: !GetAtt Database.Endpoint.Address
-      Description: The RDS endpoint PostgREST connects to
+      Value: !Ref DbMaxRows
+      Description: PostgREST db-max-rows, which must equal the Supabase Data API Max rows
 
   # The instance: administered through Session Manager, no SSH port.
   InstanceRole:
@@ -261,23 +213,29 @@ Resources:
       ManagedPolicyArns:
         - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore'
       Policies:
-        - PolicyName: postgrest-settings
+        - PolicyName: data-api-secrets
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: ssm:GetParameters
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
                 Resource:
-                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPath}/db-host'
-                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPath}/jwt-secret'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPath}/postgres-password'
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPath}/authenticator-password'
-        - PolicyName: signal-first-boot
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPath}/jwt-secret'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPath}/db-max-rows'
+        - PolicyName: signal-and-alert
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
                 Action: cloudformation:SignalResource
                 Resource: !Ref AWS::StackId
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlarmTopic
 
   InstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -287,18 +245,18 @@ Resources:
 
   # The Elastic IP sits on a network interface made before the instance, so
   # the instance has its public address from the first second of its boot.
-  ApiNetworkInterface:
+  NetworkInterface:
     Type: AWS::EC2::NetworkInterface
     Properties:
       SubnetId: !Ref PublicSubnet
       GroupSet:
-        - !Ref ApiSecurityGroup
+        - !Ref SecurityGroup
       Description: BoilerIndy data API
       Tags:
         - Key: Name
           Value: boilerindy-data-api
 
-  ApiAddress:
+  Address:
     Type: AWS::EC2::EIP
     DependsOn: GatewayAttachment
     Properties:
@@ -307,47 +265,52 @@ Resources:
         - Key: Name
           Value: boilerindy-data-api
 
-  ApiAddressAssociation:
+  AddressAssociation:
     Type: AWS::EC2::EIPAssociation
     Properties:
-      AllocationId: !GetAtt ApiAddress.AllocationId
-      NetworkInterfaceId: !Ref ApiNetworkInterface
+      AllocationId: !GetAtt Address.AllocationId
+      NetworkInterfaceId: !Ref NetworkInterface
 
-  ApiInstance:
+  Server:
     Type: AWS::EC2::Instance
     DependsOn:
-      - ApiAddressAssociation
+      - AddressAssociation
       - PublicRoute
       - PublicSubnetRouteTable
     CreationPolicy:
       ResourceSignal:
         Count: 1
-        Timeout: PT25M
+        Timeout: PT30M
     Properties:
       ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
       IamInstanceProfile: !Ref InstanceProfile
       NetworkInterfaces:
-        - NetworkInterfaceId: !Ref ApiNetworkInterface
+        - NetworkInterfaceId: !Ref NetworkInterface
           DeviceIndex: '0'
       BlockDeviceMappings:
-        - DeviceName: /dev/xvda
+        - DeviceName: /dev/sda1
           Ebs:
             VolumeType: gp3
             VolumeSize: 8
             Encrypted: true
             DeleteOnTermination: true
+      Volumes:
+        - Device: /dev/sdf
+          VolumeId: !Ref DataVolume
       Tags:
         - Key: Name
           Value: boilerindy-data-api
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
-          # First boot only (cloud-init). Installs PostgREST and Caddy, turns on
-          # automatic security updates, and signals CloudFormation. Holds no
-          # secret: PostgREST reads its settings from Parameter Store at start.
+          # First boot only (cloud-init). Puts Postgres 17 on the database
+          # volume, installs PostgREST and Caddy, turns on security updates and
+          # the health checks, then signals CloudFormation. Holds no secret: the
+          # passwords and the JWT secret come from Parameter Store.
           set -euo pipefail
           exec >>/var/log/boilerindy-first-boot.log 2>&1
+          export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 
           imds() {
             local token
@@ -355,29 +318,145 @@ Resources:
             curl -sf -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.254/latest/meta-data/$1"
           }
           INSTANCE_ID=$(imds instance-id)
+
+          # The AWS CLI first, so that a failure after it can be signalled.
+          snap wait system seed.loaded
+          snap install aws-cli --classic
+          export PATH=$PATH:/snap/bin
           signal() {
             aws cloudformation signal-resource --region ${AWS::Region} --stack-name ${AWS::StackName} \
-              --logical-resource-id ApiInstance --unique-id "$INSTANCE_ID" --status "$1"
+              --logical-resource-id Server --unique-id "$INSTANCE_ID" --status "$1"
           }
           trap 'signal FAILURE' ERR
+          secret() {
+            aws ssm get-parameter --region ${AWS::Region} --with-decryption \
+              --name "${ParameterPath}/$1" --query Parameter.Value --output text
+          }
 
-          # Half a GB of memory: a swap file keeps dnf from running out of it.
+          # A gigabyte of memory: a swap file keeps a burst from killing anything.
           if [ ! -f /swapfile ]; then
-            dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
+            fallocate -l 1G /swapfile
             chmod 600 /swapfile
             mkswap /swapfile
             swapon /swapfile
             echo '/swapfile none swap defaults 0 0' >> /etc/fstab
           fi
 
-          # Security updates every day, from the newest Amazon Linux release (an
-          # AL2023 AMI is otherwise locked to the repository version it shipped
-          # with, and dnf-automatic would find nothing new).
-          grep -q '^releasever=' /etc/dnf/dnf.conf || echo 'releasever=latest' >> /etc/dnf/dnf.conf
-          dnf -y install dnf-automatic
-          sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
-                 -e 's/^apply_updates *=.*/apply_updates = yes/' /etc/dnf/automatic.conf
-          systemctl enable --now dnf-automatic.timer
+          # Security updates every day (Ubuntu's, and Postgres's from its own
+          # repository), with a reboot at 09:30 UTC when one needs it.
+          cat > /etc/apt/apt.conf.d/52boilerindy-upgrades <<'CONF'
+          Unattended-Upgrade::Origins-Pattern {
+            "origin=apt.postgresql.org,archive=noble-pgdg";
+          };
+          Unattended-Upgrade::Automatic-Reboot "true";
+          Unattended-Upgrade::Automatic-Reboot-Time "09:30";
+          CONF
+
+          # Postgres 17 and pg_cron from the PostgreSQL project's repository,
+          # with no cluster made by the package: ours lives on the volume.
+          apt-get update -q
+          apt-get install -y -q postgresql-common
+          /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sed -i -E 's/^#? *create_main_cluster *=.*/create_main_cluster = false/' /etc/postgresql-common/createcluster.conf
+          grep -qx 'create_main_cluster = false' /etc/postgresql-common/createcluster.conf
+          apt-get install -y -q postgresql-17 postgresql-17-cron
+
+          # The database volume, formatted only if it is new, mounted at
+          # /srv/postgres. A replacement instance finds the data already there.
+          device=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$(echo ${DataVolume} | tr -d -)
+          for attempt in $(seq 1 120); do
+            [ -e "$device" ] && break
+            sleep 5
+          done
+          [ -e "$device" ]
+          blkid "$device" >/dev/null 2>&1 || mkfs.ext4 -q -L boilerindy-db "$device"
+          uuid=$(blkid -s UUID -o value "$device")
+          mkdir -p /srv/postgres
+          grep -q "$uuid" /etc/fstab || echo "UUID=$uuid /srv/postgres ext4 defaults,noatime,nofail 0 2" >> /etc/fstab
+          systemctl daemon-reload
+          mountpoint -q /srv/postgres || mount /srv/postgres
+          mountpoint -q /srv/postgres
+
+          # Supabase's database sorts text with ICU en-US (collate and ctype
+          # en_US.UTF-8, provider icu): the same here, so lists keep their order.
+          locale-gen en_US.UTF-8
+          PGDATA=/srv/postgres/17/main
+          install -d -o postgres -g postgres -m 700 /srv/postgres/17
+          if [ ! -f "$PGDATA/PG_VERSION" ]; then
+            runuser -u postgres -- /usr/lib/postgresql/17/bin/initdb -D "$PGDATA" \
+              --auth-local=peer --auth-host=scram-sha-256 --encoding=UTF8 \
+              --locale=en_US.UTF-8 --locale-provider=icu --icu-locale=en-US --data-checksums
+          fi
+          install -d -o postgres -g postgres -m 700 "$PGDATA/conf.d"
+          cat > "$PGDATA/conf.d/boilerindy.conf" <<'CONF'
+          # BoilerIndy (infra/aws-data-api/template.yaml), sized for 1 GB shared
+          # with PostgREST and Caddy. Localhost only: PostgREST and the Session
+          # Manager tunnel connect from the instance itself.
+          listen_addresses = 'localhost'
+          max_connections = 40
+          shared_buffers = 192MB
+          effective_cache_size = 512MB
+          work_mem = 4MB
+          maintenance_work_mem = 64MB
+          max_wal_size = 1GB
+          random_page_cost = 1.1
+          shared_preload_libraries = 'pg_stat_statements,pg_cron'
+          pg_stat_statements.track_utility = off
+          cron.database_name = 'postgres'
+          cron.use_background_workers = on
+          max_worker_processes = 12
+          timezone = 'UTC'
+          log_timezone = 'UTC'
+          CONF
+          chown postgres:postgres "$PGDATA/conf.d/boilerindy.conf"
+          grep -qx "include_dir = 'conf.d'" "$PGDATA/postgresql.conf" || echo "include_dir = 'conf.d'" >> "$PGDATA/postgresql.conf"
+
+          cat > /etc/systemd/system/postgresql-boilerindy.service <<'UNIT'
+          [Unit]
+          Description=PostgreSQL 17, the BoilerIndy database
+          After=network.target
+          RequiresMountsFor=/srv/postgres
+
+          [Service]
+          Type=notify
+          User=postgres
+          Group=postgres
+          ExecStart=/usr/lib/postgresql/17/bin/postgres -D /srv/postgres/17/main
+          ExecReload=/bin/kill -HUP $MAINPID
+          KillMode=mixed
+          KillSignal=SIGINT
+          TimeoutSec=infinity
+          OOMScoreAdjust=-900
+          Restart=on-failure
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl daemon-reload
+          systemctl enable --now postgresql-boilerindy.service
+          for attempt in $(seq 1 60); do
+            runuser -u postgres -- /usr/lib/postgresql/17/bin/pg_isready -q -h /var/run/postgresql && break
+            sleep 2
+          done
+          runuser -u postgres -- /usr/lib/postgresql/17/bin/pg_isready -q -h /var/run/postgresql
+
+          # The superuser's password, sent as a SCRAM verifier made here, so the
+          # plain password never reaches Postgres. The Session Manager tunnel
+          # logs in with it; peer authentication covers local root work.
+          verifier=$(secret postgres-password | python3 -c '
+          import base64, hashlib, hmac, os, sys
+          password = sys.stdin.read().strip().encode()
+          salt = os.urandom(16)
+          salted = hashlib.pbkdf2_hmac("sha256", password, salt, 4096)
+          stored = hashlib.sha256(hmac.new(salted, b"Client Key", "sha256").digest()).digest()
+          server = hmac.new(salted, b"Server Key", "sha256").digest()
+          b64 = lambda raw: base64.b64encode(raw).decode()
+          sys.stdout.write("SCRAM-SHA-256$4096:" + b64(salt) + "$" + b64(stored) + ":" + b64(server))
+          ')
+          printf "alter role postgres with password '%s';\n" "$verifier" \
+            | runuser -u postgres -- /usr/lib/postgresql/17/bin/psql -X -q -v ON_ERROR_STOP=1 -h /var/run/postgresql -d postgres -f -
+          unset verifier
 
           # PostgREST 14.18, the static x86-64 build, checked against its digest.
           PGRST_VERSION=v14.18
@@ -388,7 +467,7 @@ Resources:
           echo "$PGRST_SHA256  /tmp/postgrest.tar.xz" | sha256sum -c -
           tar -xJf /tmp/postgrest.tar.xz -C /tmp/postgrest
           install -m 755 "$(find /tmp/postgrest -type f -name postgrest | head -n 1)" /usr/local/bin/postgrest
-          id postgrest >/dev/null 2>&1 || useradd --system --no-create-home --shell /sbin/nologin postgrest
+          id postgrest >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin postgrest
 
           mkdir -p /etc/postgrest
           cat > /etc/postgrest/postgrest.conf <<'CONF'
@@ -404,29 +483,30 @@ Resources:
           admin-server-port = 3001
           log-level = "error"
           CONF
-          echo 'db-max-rows = ${DbMaxRows}' >> /etc/postgrest/postgrest.conf
 
           cat > /usr/local/sbin/postgrest-env <<'SCRIPT'
           #!/bin/bash
-          # Writes PostgREST's database URI and JWT secret from Parameter Store
-          # to a root-only environment file. Prints nothing secret.
+          # Writes PostgREST's database URI, JWT secret and max rows from
+          # Parameter Store to a root-only environment file, at every start.
+          # Prints nothing secret.
           set -euo pipefail
           umask 077
+          export PATH=$PATH:/snap/bin
           mkdir -p /run/postgrest
           aws ssm get-parameters --region ${AWS::Region} --with-decryption \
-            --names ${ParameterPath}/db-host ${ParameterPath}/authenticator-password ${ParameterPath}/jwt-secret \
+            --names ${ParameterPath}/authenticator-password ${ParameterPath}/jwt-secret ${ParameterPath}/db-max-rows \
             --query 'Parameters[].[Name,Value]' --output text > /run/postgrest/values
           value() { awk -F '\t' -v n="${ParameterPath}/$1" '$1 == n { print $2 }' /run/postgrest/values; }
-          host=$(value db-host)
           password=$(value authenticator-password)
           secret=$(value jwt-secret)
+          max_rows=$(value db-max-rows)
           rm -f /run/postgrest/values
-          if [ -z "$host" ] || [ -z "$password" ] || [ -z "$secret" ]; then
+          if [ -z "$password" ] || [ -z "$secret" ] || [ -z "$max_rows" ]; then
             echo "postgrest-env: a parameter under ${ParameterPath} is missing" >&2
             exit 1
           fi
-          printf 'PGRST_DB_URI=postgres://authenticator:%s@%s:5432/postgres?sslmode=require\nPGRST_JWT_SECRET=%s\n' \
-            "$password" "$host" "$secret" > /run/postgrest/env.new
+          printf 'PGRST_DB_URI=postgres://authenticator:%s@localhost:5432/postgres\nPGRST_JWT_SECRET=%s\nPGRST_DB_MAX_ROWS=%s\n' \
+            "$password" "$secret" "$max_rows" > /run/postgrest/env.new
           mv /run/postgrest/env.new /run/postgrest/env
           SCRIPT
           chmod 700 /usr/local/sbin/postgrest-env
@@ -434,8 +514,8 @@ Resources:
           cat > /etc/systemd/system/postgrest.service <<'UNIT'
           [Unit]
           Description=PostgREST, the BoilerIndy data API
-          Wants=network-online.target
-          After=network-online.target
+          Wants=postgresql-boilerindy.service
+          After=network-online.target postgresql-boilerindy.service
           StartLimitIntervalSec=0
 
           [Service]
@@ -466,7 +546,7 @@ Resources:
           echo "$CADDY_SHA256  /tmp/caddy.tar.gz" | sha256sum -c -
           tar -xzf /tmp/caddy.tar.gz -C /tmp/caddy caddy
           install -m 755 /tmp/caddy/caddy /usr/local/bin/caddy
-          id caddy >/dev/null 2>&1 || useradd --system --home-dir /var/lib/caddy --create-home --shell /sbin/nologin caddy
+          id caddy >/dev/null 2>&1 || useradd --system --home-dir /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
 
           mkdir -p /etc/caddy
           cat > /etc/caddy/Caddyfile <<'CONF'
@@ -492,6 +572,7 @@ Resources:
             }
           }
           CONF
+          caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
           # Caddy waits until DomainName points here, so its first certificate
           # request can pass rather than use up Let's Encrypt's failure allowance.
@@ -533,14 +614,63 @@ Resources:
           WantedBy=multi-user.target
           UNIT
 
+          # Every 5 minutes: Postgres up, PostgREST ready, room on the disks and
+          # in memory. Emails the alarm topic when the answer changes.
+          cat > /usr/local/sbin/boilerindy-health <<'SCRIPT'
+          #!/bin/bash
+          set -uo pipefail
+          export PATH=$PATH:/snap/bin
+          problems=""
+          note() { problems="$problems$1"$'\n'; }
+          /usr/lib/postgresql/17/bin/pg_isready -q -h /var/run/postgresql || note "Postgres is not accepting connections."
+          curl -sf -o /dev/null --max-time 5 http://127.0.0.1:3001/ready || note "PostgREST is not ready (/ready on its admin port)."
+          for mount in / /srv/postgres; do
+            used=$(df --output=pcent "$mount" | tail -n 1 | tr -dc 0-9)
+            [ "$used" -lt 80 ] || note "$mount is $used% full."
+          done
+          available=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+          [ "$available" -ge 100 ] || note "Only $available MB of memory is available."
+          state=/var/lib/boilerindy-health/last
+          mkdir -p /var/lib/boilerindy-health
+          current=$(printf '%s' "$problems")
+          last=$(cat "$state" 2>/dev/null || true)
+          [ "$current" = "$last" ] && exit 0
+          if [ -n "$current" ]; then
+            subject="ALARM: BoilerIndy data API"
+            message=$current
+          else
+            subject="OK: BoilerIndy data API"
+            message="Every check passes again."
+          fi
+          aws sns publish --region ${AWS::Region} --topic-arn ${AlarmTopic} \
+            --subject "$subject" --message "$message" >/dev/null && printf '%s' "$current" > "$state"
+          SCRIPT
+          chmod 755 /usr/local/sbin/boilerindy-health
+          cat > /etc/systemd/system/boilerindy-health.service <<'UNIT'
+          [Unit]
+          Description=BoilerIndy data API health check
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/boilerindy-health
+          UNIT
+          cat > /etc/systemd/system/boilerindy-health.timer <<'UNIT'
+          [Unit]
+          Description=BoilerIndy data API health check, every 5 minutes
+          [Timer]
+          OnBootSec=10min
+          OnUnitActiveSec=5min
+          [Install]
+          WantedBy=timers.target
+          UNIT
+
           rm -rf /tmp/postgrest /tmp/postgrest.tar.xz /tmp/caddy /tmp/caddy.tar.gz
           systemctl daemon-reload
-          # No waiting: PostgREST retries until the database and its
-          # authenticator role exist, and Caddy until the DNS record does.
-          systemctl enable --no-block --now postgrest.service caddy.service
+          # No waiting: PostgREST retries until its role exists (data-api.sh
+          # psql -f db/aws/bootstrap.sql), and Caddy until the DNS record does.
+          systemctl enable --no-block --now postgrest.service caddy.service boilerindy-health.timer
           signal SUCCESS
 
-  # Alarms, emailed through SNS. Ten standard alarms a month are free.
+  # Alarms, emailed through SNS. The health check above publishes here too.
   AlarmTopic:
     Type: AWS::SNS::Topic
     Properties:
@@ -549,87 +679,7 @@ Resources:
         - Protocol: email
           Endpoint: !Ref AlarmEmail
 
-  DatabaseMemoryAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: boilerindy-data-db-memory
-      AlarmDescription: The database's freeable memory stayed under 100 MiB for 15 minutes.
-      Namespace: AWS/RDS
-      MetricName: FreeableMemory
-      Dimensions:
-        - Name: DBInstanceIdentifier
-          Value: !Ref Database
-      Statistic: Minimum
-      Period: 300
-      EvaluationPeriods: 3
-      Threshold: 104857600
-      ComparisonOperator: LessThanThreshold
-      AlarmActions:
-        - !Ref AlarmTopic
-      OKActions:
-        - !Ref AlarmTopic
-
-  DatabaseStorageAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: boilerindy-data-db-storage
-      AlarmDescription: The database has under 2 GiB of free storage (autoscaling stops at 50 GB).
-      Namespace: AWS/RDS
-      MetricName: FreeStorageSpace
-      Dimensions:
-        - Name: DBInstanceIdentifier
-          Value: !Ref Database
-      Statistic: Minimum
-      Period: 300
-      EvaluationPeriods: 1
-      Threshold: 2147483648
-      ComparisonOperator: LessThanThreshold
-      AlarmActions:
-        - !Ref AlarmTopic
-      OKActions:
-        - !Ref AlarmTopic
-
-  DatabaseCpuCreditAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: boilerindy-data-db-cpu-credits
-      AlarmDescription: The database's CPU credit balance stayed under 30 for 15 minutes; past zero, burst CPU is billed.
-      Namespace: AWS/RDS
-      MetricName: CPUCreditBalance
-      Dimensions:
-        - Name: DBInstanceIdentifier
-          Value: !Ref Database
-      Statistic: Minimum
-      Period: 300
-      EvaluationPeriods: 3
-      Threshold: 30
-      ComparisonOperator: LessThanThreshold
-      AlarmActions:
-        - !Ref AlarmTopic
-      OKActions:
-        - !Ref AlarmTopic
-
-  DatabaseConnectionsAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: boilerindy-data-db-connections
-      AlarmDescription: Over 50 database connections for 15 minutes (PostgREST pools 10).
-      Namespace: AWS/RDS
-      MetricName: DatabaseConnections
-      Dimensions:
-        - Name: DBInstanceIdentifier
-          Value: !Ref Database
-      Statistic: Maximum
-      Period: 300
-      EvaluationPeriods: 3
-      Threshold: 50
-      ComparisonOperator: GreaterThanThreshold
-      AlarmActions:
-        - !Ref AlarmTopic
-      OKActions:
-        - !Ref AlarmTopic
-
-  ApiStatusCheckAlarm:
+  StatusCheckAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: boilerindy-data-api-status-check
@@ -638,7 +688,7 @@ Resources:
       MetricName: StatusCheckFailed
       Dimensions:
         - Name: InstanceId
-          Value: !Ref ApiInstance
+          Value: !Ref Server
       Statistic: Maximum
       Period: 60
       EvaluationPeriods: 3
@@ -649,7 +699,7 @@ Resources:
       OKActions:
         - !Ref AlarmTopic
 
-  ApiCpuChargeAlarm:
+  CpuChargeAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: boilerindy-data-api-cpu-charged
@@ -658,7 +708,7 @@ Resources:
       MetricName: CPUSurplusCreditsCharged
       Dimensions:
         - Name: InstanceId
-          Value: !Ref ApiInstance
+          Value: !Ref Server
       Statistic: Sum
       Period: 3600
       EvaluationPeriods: 1
@@ -671,16 +721,16 @@ Resources:
 Outputs:
   PublicIp:
     Description: Point the DNS A record for DomainName here (Cloudflare, DNS only)
-    Value: !Ref ApiAddress
+    Value: !Ref Address
   InstanceId:
     Description: The data API instance, for Session Manager
-    Value: !Ref ApiInstance
-  DatabaseEndpoint:
-    Description: The RDS endpoint, reachable only from the instance
-    Value: !GetAtt Database.Endpoint.Address
-  DatabaseMasterSecretArn:
-    Description: Secrets Manager secret holding the master user's password (RDS rotates it)
-    Value: !GetAtt Database.MasterUserSecret.SecretArn
+    Value: !Ref Server
+  DataVolumeId:
+    Description: The database volume, for snapshots and restores
+    Value: !Ref DataVolume
+  AlarmTopicArn:
+    Description: Where the alarms and the health check publish
+    Value: !Ref AlarmTopic
   DataApiUrl:
     Description: DATA_API_URL for the API
     Value: !Sub 'https://${DomainName}'

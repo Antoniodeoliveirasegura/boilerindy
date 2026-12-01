@@ -1,9 +1,17 @@
--- Read-only: the settings Supabase keeps on its API roles (timeouts, and the
--- libraries their sessions load), for db/aws/bootstrap.sql to mirror on RDS.
--- `data-api.sh dump` prints them. Only the settings named here are listed, so
+-- Read-only: what the database on AWS has to match, read from Supabase by
+-- `data-api.sh dump`: the database's locale and encoding (initdb fixes them for
+-- good, and text sorts by them), and the settings Supabase keeps on its API
+-- roles (timeouts, and the libraries their sessions load), which
+-- db/aws/bootstrap.sql mirrors. Only the settings named here are listed, so
 -- nothing else stored on a role can reach the output.
 
-select r.rolname, coalesce(d.datname, '*'), s.setting
+select 'locale' as what, datname as name,
+       format('collate=%s ctype=%s provider=%s encoding=%s', datcollate, datctype, datlocprovider,
+              pg_encoding_to_char(encoding)) as value
+from pg_database
+where datname = current_database()
+union all
+select 'role', r.rolname || coalesce('@' || d.datname, ''), s.setting
 from pg_db_role_setting rs
 join pg_roles r on r.oid = rs.setrole
 left join pg_database d on d.oid = rs.setdatabase

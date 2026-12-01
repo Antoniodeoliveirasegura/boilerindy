@@ -1,9 +1,9 @@
--- RDS only, read-only: the data API on AWS (docs/aws-data-api.md). Run after
+-- The data API on AWS only, read-only (docs/aws-data-api.md). Run after
 -- db/aws/bootstrap.sql (`data-api.sh restore` does). Each check lists every
 -- offender and raises, so with ON_ERROR_STOP a failure stops the caller:
 --   1. every public table has row level security on;
---   2. every public table has the service_role policy, and service_role holds
---      select, insert, update and delete on it;
+--   2. service_role has BYPASSRLS, as on Supabase, and holds select, insert,
+--      update and delete on every public table;
 --   3. anon and authenticated hold no privilege and no policy on any public
 --      table, the Supabase posture db/ci/postcheck.sql also proves.
 -- CI runs it after the bootstrap on the scratch database
@@ -25,24 +25,9 @@ begin
 end $$;
 
 do $$
-declare
-  bad text;
 begin
-  select string_agg(c.relname, ', ' order by c.relname) into bad
-  from pg_class c
-  join pg_namespace n on n.oid = c.relnamespace
-  where n.nspname = 'public'
-    and c.relkind in ('r', 'p')
-    and not exists (
-      select 1 from pg_policies p
-      where p.schemaname = 'public'
-        and p.tablename = c.relname
-        and p.policyname = 'service_role_all'
-        and p.permissive = 'PERMISSIVE'
-        and p.cmd = 'ALL'
-        and p.roles = array['service_role']::name[]);
-  if bad is not null then
-    raise exception 'public table(s) without the service_role policy (run db/aws/bootstrap.sql): %', bad;
+  if not exists (select 1 from pg_roles where rolname = 'service_role' and rolbypassrls) then
+    raise exception 'service_role lacks BYPASSRLS (run db/aws/bootstrap.sql)';
   end if;
 end $$;
 

@@ -5,12 +5,12 @@
 // container after db/ci/prelude.sql has stood in for what Supabase provides
 // (roles, auth schema, pg_cron and pg_net objects; see that file). It proves
 // what a diff cannot show: every file parses, every file's dependencies come
-// earlier in the list, and the list covers all of db/. Then it runs the RDS
-// bootstrap (db/aws/bootstrap.sql, the grants and the per-table service_role
-// policies the data API on AWS needs, docs/aws-data-api.md) and its
-// db/aws/check.sql. Finally it runs db/ci/postcheck.sql on the built schema to
-// prove the Data API lockdown, bootstrap included: row level security on every
-// public table, and nothing granted to anon or authenticated.
+// earlier in the list, and the list covers all of db/. Then it runs the
+// bootstrap of the data API on AWS (db/aws/bootstrap.sql: the API roles, their
+// timeouts and service_role's BYPASSRLS and grants, docs/aws-data-api.md) and
+// its db/aws/check.sql. Finally it runs db/ci/postcheck.sql on the built schema
+// to prove the Data API lockdown, bootstrap included: row level security on
+// every public table, and nothing granted to anon or authenticated.
 //
 // Locally, against any throwaway Postgres named by the usual PG* variables:
 //   PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=postgres pnpm run check:db
@@ -69,7 +69,7 @@ order.forEach((file, i) => {
 
 psql(DATABASE, readFileSync(`${DB_DIR}aws/bootstrap.sql`, 'utf8'), 'db/aws/bootstrap.sql')
 psql(DATABASE, readFileSync(`${DB_DIR}aws/check.sql`, 'utf8'), 'db/aws/check.sql')
-console.log('    db/aws/bootstrap.sql applied and db/aws/check.sql passed (service_role policy on every public table)')
+console.log('    db/aws/bootstrap.sql applied and db/aws/check.sql passed (service_role bypasses RLS and holds every table)')
 
 psql(DATABASE, readFileSync(`${DB_DIR}ci/postcheck.sql`, 'utf8'), 'db/ci/postcheck.sql')
 console.log('    db/ci/postcheck.sql passed (anon and authenticated denied on every public table)')

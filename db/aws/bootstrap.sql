@@ -1,37 +1,45 @@
--- RDS only: the data API on AWS (docs/aws-data-api.md). Never run this against
--- Supabase, which has all of it already.
+-- The data API on AWS only (docs/aws-data-api.md): Postgres 17 on the data API
+-- instance. Never run this against Supabase, which has all of it already.
 --
--- What a Supabase project has and a plain RDS database lacks, so that the
--- restored tables and PostgREST behave as they do on Supabase:
+-- What a Supabase project has and a plain Postgres lacks, so that the restored
+-- tables and PostgREST behave as they do on Supabase:
 --
---   1. The schema extensions, with uuid-ossp in it: the tables' column
---      defaults call extensions.uuid_generate_v4().
+--   1. The schema extensions with uuid-ossp in it (the tables' column defaults
+--      call extensions.uuid_generate_v4()), and pg_cron where it is installed,
+--      for db/supabase-retention.sql's jobs.
 --   2. The API roles: anon, authenticated and service_role (NOLOGIN), and
 --      authenticator (LOGIN, NOINHERIT), the role PostgREST logs in as and
 --      switches from. Its password is set apart, by
 --      `data-api.sh authenticator-password`, never in this file.
---   3. What service_role needs: usage on public and extensions, and every
+--   3. Supabase's settings on those roles (db/aws/role-settings.sql read them
+--      on 2026-12-01): the statement and lock timeouts. Supabase also loads
+--      pg-safeupdate for authenticator; here Caddy refuses an UPDATE or
+--      DELETE without a filter instead (infra/aws-data-api/template.yaml).
+--   4. service_role: BYPASSRLS, as on Supabase, since every public table has
+--      row level security on with zero policies (the posture comment in
+--      db/supabase-schema.sql), plus usage on public and extensions and every
 --      privilege on public's tables, sequences and functions, for the objects
---      there now and those the master user makes later.
---   4. Row level security. Every public table has it on with zero policies
---      (the posture comment in db/supabase-schema.sql). Supabase's
---      service_role gets through with BYPASSRLS, which the RDS master user can
---      neither hold nor grant, so each public table gets one permissive policy
---      for service_role alone.
+--      there now and those made later.
 --
 -- anon and authenticated get no grant and no policy, the same posture as on
 -- Supabase (db/ci/postcheck.sql and db/aws/check.sql prove it). PostgREST runs
 -- without db-anon-role besides, so a request without the service key never
 -- reaches the database.
 --
--- Run as the master user in database postgres: `data-api.sh psql -f
+-- Run as postgres in database postgres: `data-api.sh psql -f
 -- db/aws/bootstrap.sql`, or let `data-api.sh restore` run it before and after
--- the restore. Safe to run any number of times. A table a later db/ file adds
--- needs a run too, for its policy; db/aws/check.sql names any table without
--- one. CI runs this file after every db/ file (scripts/check-db-apply.mjs).
+-- a restore. Safe to run any number of times. CI runs it after every db/ file
+-- (scripts/check-db-apply.mjs).
 
 create schema if not exists extensions;
 create extension if not exists "uuid-ossp" with schema extensions;
+
+do $$
+begin
+  if exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    create extension if not exists pg_cron;
+  end if;
+end $$;
 
 do $$
 begin
@@ -51,6 +59,13 @@ end $$;
 
 grant anon, authenticated, service_role to authenticator;
 
+alter role anon set statement_timeout = '3s';
+alter role authenticated set statement_timeout = '8s';
+alter role authenticator set statement_timeout = '8s';
+alter role authenticator set lock_timeout = '8s';
+
+alter role service_role bypassrls;
+
 grant usage on schema public to service_role;
 grant usage on schema extensions to service_role;
 grant all privileges on all tables in schema public to service_role;
@@ -59,26 +74,6 @@ grant all privileges on all functions in schema public to service_role;
 alter default privileges in schema public grant all on tables to service_role;
 alter default privileges in schema public grant all on sequences to service_role;
 alter default privileges in schema public grant all on functions to service_role;
-
-do $$
-declare
-  t record;
-begin
-  for t in
-    select c.relname
-    from pg_class c
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public'
-      and c.relkind in ('r', 'p')
-      and not exists (
-        select 1 from pg_policies p
-        where p.schemaname = 'public' and p.tablename = c.relname and p.policyname = 'service_role_all')
-  loop
-    execute format(
-      'create policy service_role_all on public.%I as permissive for all to service_role using (true) with check (true)',
-      t.relname);
-  end loop;
-end $$;
 
 -- PostgREST rereads the schema (tables, functions, grants) on this signal.
 notify pgrst, 'reload schema';

@@ -3,30 +3,30 @@
 # (aws login --profile boilerindy), the Session Manager plugin and the Postgres
 # 17 client. The runbook is docs/aws-data-api.md.
 #
-# Secrets come from AWS (Parameter Store, Secrets Manager) or a hidden prompt,
-# and travel on standard input or in one process's environment. None is
-# printed, logged or put on a command line.
+# Secrets come from Parameter Store or a hidden prompt, and travel on standard
+# input or in one process's environment. None is printed, logged or put on a
+# command line.
 #
-#   data-api.sh secrets                  make the three Parameter Store secrets, once
+#   data-api.sh secrets                  make the four Parameter Store secrets, once
 #   data-api.sh plan                     make a change set for the stack and list it
 #   data-api.sh apply                    run the change set plan made, and wait
-#   data-api.sh tunnel                   localhost:15432 to the database, until Ctrl-C
-#   data-api.sh psql [args]              psql as the master user, through the tunnel
-#   data-api.sh authenticator-password   set the authenticator role's password on RDS
+#   data-api.sh tunnel                   localhost:15432 to Postgres on the instance, until Ctrl-C
+#   data-api.sh psql [args]              psql as postgres, through the tunnel
+#   data-api.sh authenticator-password   set the authenticator role's password
 #   data-api.sh dump                     dump Supabase's public schema (asks its password)
-#   data-api.sh restore <file>           load a dump into RDS in one transaction, then
+#   data-api.sh restore <file>           load a dump in one transaction, then
 #                                        db/aws/bootstrap.sql and db/aws/check.sql
 #   data-api.sh counts [supabase]        exact row counts of every public table
 #   data-api.sh probe [table] [nokey]    HEAD /rest/v1/<table> (default users) with the
 #                                        service key, or without it: status and row count
+#   data-api.sh snapshot [note]          snapshot the database volume now
 #   data-api.sh run '<command>'          a shell command on the instance (Run Command)
 #   data-api.sh shell                    an interactive shell on the instance
 #   data-api.sh env-file <file>          DATA_API_URL and DATA_API_SERVICE_KEY, mode 600
 #   data-api.sh copy-key                 DATA_API_SERVICE_KEY to the clipboard
 #
-# The first plan needs ALARM_EMAIL, AZ and AZ2 in the environment. OVERRIDES
-# passes more parameters to a plan, for example
-# OVERRIDES="DeletionProtection=true".
+# The first plan needs ALARM_EMAIL and AZ in the environment. OVERRIDES passes
+# more parameters to a plan, for example OVERRIDES="DbMaxRows=1000".
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -40,7 +40,9 @@ pg_bin=${PG_BIN:-/opt/homebrew/opt/postgresql@17/bin}
 dump_dir=${DUMP_DIR:-$HOME/.local/share/boilerindy-data-api}
 # Supabase's session pooler. The password is asked for; it is never in this URL.
 supabase_url=${SUPABASE_DB_URL:-postgresql://postgres.tsnazxzeaezfsoukwgti@aws-1-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require}
-rds_conninfo="host=localhost port=$port dbname=postgres user=postgres sslmode=require"
+# Postgres listens on the instance's localhost without TLS; the Session Manager
+# tunnel carries the connection encrypted.
+db_conninfo="host=localhost port=$port dbname=postgres user=postgres sslmode=disable"
 
 die() {
   echo "data-api.sh: $*" >&2
@@ -80,17 +82,10 @@ require_tunnel() {
   nc -z localhost "$port" 2>/dev/null || die "nothing listens on localhost:$port: run data-api.sh tunnel in another tab first"
 }
 
-master_password() {
-  local arn
-  arn=$(output DatabaseMasterSecretArn)
-  aws secretsmanager get-secret-value --secret-id "$arn" --query SecretString --output text \
-    | node -e 'let s = ""; process.stdin.on("data", (c) => (s += c)).on("end", () => process.stdout.write(JSON.parse(s).password))'
-}
-
-rds_psql() {
+db_psql() {
   local password
-  password=$(master_password)
-  PGPASSWORD=$password "$pg_bin/psql" "$rds_conninfo" -X -w -v ON_ERROR_STOP=1 "$@"
+  password=$(secret postgres-password)
+  PGPASSWORD=$password "$pg_bin/psql" "$db_conninfo" -X -w -v ON_ERROR_STOP=1 "$@"
 }
 
 ask_supabase_password() {
@@ -102,17 +97,18 @@ ask_supabase_password() {
   fi
 }
 
+new_secret() {
+  if secret_exists "$1"; then
+    echo "$params/$1 exists, kept"
+  else
+    random_secret | put_secret "$1" "$2"
+  fi
+}
+
 cmd_secrets() {
-  if secret_exists jwt-secret; then
-    echo "$params/jwt-secret exists, kept"
-  else
-    random_secret | put_secret jwt-secret "PostgREST jwt-secret (HS256)"
-  fi
-  if secret_exists authenticator-password; then
-    echo "$params/authenticator-password exists, kept"
-  else
-    random_secret | put_secret authenticator-password "Password of the authenticator role PostgREST logs in as"
-  fi
+  new_secret postgres-password "Password of the postgres superuser (the Session Manager tunnel logs in with it)"
+  new_secret authenticator-password "Password of the authenticator role PostgREST logs in as"
+  new_secret jwt-secret "PostgREST jwt-secret (HS256)"
   if secret_exists service-key; then
     echo "$params/service-key exists, kept"
   else
@@ -126,12 +122,9 @@ cmd_plan() {
   status=$(stack_status)
   if [ "$status" = NONE ] || [ "$status" = REVIEW_IN_PROGRESS ]; then
     [ -n "${ALARM_EMAIL:-}" ] || die "the first plan needs ALARM_EMAIL"
-    [ -n "${AZ:-}" ] && [ -n "${AZ2:-}" ] || die "the first plan needs AZ and AZ2 (docs/aws-data-api.md, Setup)"
-    # Deletion protection goes on with a second plan once the stack works, so
-    # that a failed first create can still roll back.
-    args=(--parameter-overrides "AvailabilityZone=$AZ" "SecondAvailabilityZone=$AZ2" "AlarmEmail=$ALARM_EMAIL"
-      "ImageId=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value --output text)"
-      "DeletionProtection=false")
+    [ -n "${AZ:-}" ] || die "the first plan needs AZ (docs/aws-data-api.md, Setup)"
+    args=(--parameter-overrides "AvailabilityZone=$AZ" "AlarmEmail=$ALARM_EMAIL"
+      "ImageId=$(aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --query Parameter.Value --output text)")
   fi
   if [ -n "${OVERRIDES:-}" ]; then
     [ ${#args[@]} -gt 0 ] || args=(--parameter-overrides)
@@ -160,7 +153,7 @@ cmd_apply() {
   [ -n "$change_set" ] && [ "$change_set" != None ] || die "no change set: run data-api.sh plan first"
   before=$(stack_status)
   aws cloudformation execute-change-set --stack-name "$stack" --change-set-name "$change_set"
-  echo "Running the change set (stack was $before). Creating takes about 15 minutes."
+  echo "Running the change set (stack was $before). A first create takes about 10 minutes."
   if [ "$before" = REVIEW_IN_PROGRESS ]; then
     waiter=stack-create-complete
   else
@@ -177,12 +170,11 @@ cmd_apply() {
 }
 
 cmd_tunnel() {
-  local instance host
+  local instance
   instance=$(output InstanceId)
-  host=$(output DatabaseEndpoint)
-  echo "localhost:$port to $host:5432 through $instance. Ctrl-C closes it."
-  exec aws ssm start-session --target "$instance" --document-name AWS-StartPortForwardingSessionToRemoteHost \
-    --parameters "{\"host\":[\"$host\"],\"portNumber\":[\"5432\"],\"localPortNumber\":[\"$port\"]}"
+  echo "localhost:$port to Postgres on $instance. Ctrl-C closes it."
+  exec aws ssm start-session --target "$instance" --document-name AWS-StartPortForwardingSession \
+    --parameters "{\"portNumber\":[\"5432\"],\"localPortNumber\":[\"$port\"]}"
 }
 
 cmd_shell() {
@@ -203,15 +195,15 @@ cmd_run() {
 
 cmd_psql() {
   require_tunnel
-  rds_psql "$@"
+  db_psql "$@"
 }
 
 cmd_authenticator_password() {
   require_tunnel
   local verifier
   verifier=$(secret authenticator-password | node "$here/keys.mjs" scram)
-  printf "alter role authenticator with login password '%s';\n" "$verifier" | rds_psql -q -f -
-  echo "authenticator's password set on RDS, as a SCRAM verifier of $params/authenticator-password"
+  printf "alter role authenticator with login password '%s';\n" "$verifier" | db_psql -q -f -
+  echo "authenticator's password set, as a SCRAM verifier of $params/authenticator-password"
 }
 
 cmd_dump() {
@@ -235,19 +227,19 @@ cmd_restore() {
   require_tunnel
   local list password
   list=$(mktemp)
-  # Everything in the dump but the public schema itself, which RDS already has.
+  # Everything in the dump but the public schema itself, which exists already.
   "$pg_bin/pg_restore" --list "$file" | grep -Ev '^[0-9]+; [0-9]+ [0-9]+ (SCHEMA|COMMENT) - (SCHEMA )?public ' > "$list"
-  echo "bootstrap before the restore (roles, schema extensions)"
-  rds_psql -q -f "$repo/db/aws/bootstrap.sql"
+  echo "bootstrap before the restore (roles, extensions)"
+  db_psql -q -f "$repo/db/aws/bootstrap.sql"
   echo "pg_restore started at $(date -u +%H:%M:%SZ), one transaction: all or nothing"
-  password=$(master_password)
-  PGPASSWORD=$password "$pg_bin/pg_restore" --dbname="$rds_conninfo" -w --no-owner --no-privileges \
+  password=$(secret postgres-password)
+  PGPASSWORD=$password "$pg_bin/pg_restore" --dbname="$db_conninfo" -w --no-owner --no-privileges \
     --clean --if-exists --single-transaction --exit-on-error --use-list="$list" "$file"
   rm -f "$list"
   echo "pg_restore finished at $(date -u +%H:%M:%SZ)"
-  echo "bootstrap after the restore (grants, policies, PostgREST schema reload)"
-  rds_psql -q -f "$repo/db/aws/bootstrap.sql"
-  rds_psql -q -f "$repo/db/aws/check.sql"
+  echo "bootstrap after the restore (grants on the restored tables, PostgREST schema reload)"
+  db_psql -q -f "$repo/db/aws/bootstrap.sql"
+  db_psql -q -f "$repo/db/aws/check.sql"
   echo "db/aws/check.sql passed"
 }
 
@@ -257,7 +249,7 @@ cmd_counts() {
     "$pg_bin/psql" "$supabase_url" -X -w -q -A -t -F ' ' -v ON_ERROR_STOP=1 -f "$repo/db/aws/counts.sql"
   else
     require_tunnel
-    rds_psql -q -A -t -F ' ' -f "$repo/db/aws/counts.sql"
+    db_psql -q -A -t -F ' ' -f "$repo/db/aws/counts.sql"
   fi
 }
 
@@ -272,6 +264,14 @@ cmd_probe() {
   secret service-key \
     | node -e 'let k = ""; process.stdin.on("data", (c) => (k += c)).on("end", () => process.stdout.write(`header = "Authorization: Bearer ${k}"\nheader = "apikey: ${k}"\n`))' \
     | curl -s -K - -o /dev/null -I -H 'Prefer: count=exact' -w '%{http_code} content-range %header{content-range}\n' "$url"
+}
+
+cmd_snapshot() {
+  local note=${1:-by hand}
+  aws ec2 create-snapshot --volume-id "$(output DataVolumeId)" \
+    --description "BoilerIndy database, $note" \
+    --tag-specifications 'ResourceType=snapshot,Tags=[{Key=Name,Value=boilerindy-data-api-database}]' \
+    --query '[SnapshotId, State, StartTime]' --output text
 }
 
 cmd_env_file() {
@@ -305,6 +305,7 @@ case $command in
   restore) cmd_restore "$@" ;;
   counts) cmd_counts "$@" ;;
   probe) cmd_probe "$@" ;;
+  snapshot) cmd_snapshot "$@" ;;
   env-file) cmd_env_file "$@" ;;
   copy-key) cmd_copy_key ;;
   *)
