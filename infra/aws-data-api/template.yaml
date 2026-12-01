@@ -343,7 +343,9 @@ Resources:
           fi
 
           # Security updates every day (Ubuntu's, and Postgres's from its own
-          # repository), with a reboot at 09:30 UTC when one needs it.
+          # repository), run at 09:00 UTC, the quiet hour (4 or 5 in the
+          # morning at Purdue), since an updated library restarts Postgres;
+          # with a reboot at 09:30 UTC when an update needs one.
           cat > /etc/apt/apt.conf.d/52boilerindy-upgrades <<'CONF'
           Unattended-Upgrade::Origins-Pattern {
             "origin=apt.postgresql.org,archive=noble-pgdg";
@@ -351,6 +353,9 @@ Resources:
           Unattended-Upgrade::Automatic-Reboot "true";
           Unattended-Upgrade::Automatic-Reboot-Time "09:30";
           CONF
+          mkdir -p /etc/systemd/system/apt-daily-upgrade.timer.d
+          printf '[Timer]\nOnCalendar=\nOnCalendar=*-*-* 09:00\nRandomizedDelaySec=15m\n' \
+            > /etc/systemd/system/apt-daily-upgrade.timer.d/boilerindy.conf
 
           # Postgres 17 and pg_cron from the PostgreSQL project's repository,
           # with no cluster made by the package: ours lives on the volume.
