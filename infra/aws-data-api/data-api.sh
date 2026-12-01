@@ -253,7 +253,9 @@ cmd_counts() {
   fi
 }
 
-# The key reaches curl as a config file on standard input, never in argv.
+# The key reaches curl as a config file on standard input, never in argv. The
+# AWS CLI ends it with a newline, which inside the quoted header makes curl
+# refuse the whole config (exit 26), so node trims it first.
 cmd_probe() {
   local table=${1:-users} url
   url=$(output DataApiUrl)/rest/v1/$table
@@ -262,7 +264,7 @@ cmd_probe() {
     return
   fi
   secret service-key \
-    | node -e 'let k = ""; process.stdin.on("data", (c) => (k += c)).on("end", () => process.stdout.write(`header = "Authorization: Bearer ${k}"\nheader = "apikey: ${k}"\n`))' \
+    | node -e 'let k = ""; process.stdin.on("data", (c) => (k += c)).on("end", () => { k = k.trim(); process.stdout.write(`header = "Authorization: Bearer ${k}"\nheader = "apikey: ${k}"\n`) })' \
     | curl -s -K - -o /dev/null -I -H 'Prefer: count=exact' -w '%{http_code} content-range %header{content-range}\n' "$url"
 }
 
@@ -286,7 +288,7 @@ cmd_env_file() {
 }
 
 cmd_copy_key() {
-  secret service-key | pbcopy
+  secret service-key | tr -d '\n' | pbcopy
   echo "DATA_API_SERVICE_KEY is on the clipboard"
 }
 
