@@ -53,6 +53,14 @@ and restore.
   template, the repo or a log.
 - **The SQL cleanup jobs** in `db/supabase-retention.sql` run in pg_cron, as
   postgres, in database `postgres`.
+- **Supabase stays awake.** With the tables here, only sign-ins and photo
+  uploads reach Supabase's database, and Supabase pauses a Free plan project
+  that shows too little database activity over 7 days. So the API reads one
+  user through Supabase Auth every 6 hours (05:23, 11:23, 17:23 and 23:23
+  UTC) on its own timer (`SCHEDULED_JOBS_IN_PROCESS`) and logs
+  `[keep-alive] Supabase Auth answered in N ms`. It goes through Auth, so
+  switching Supabase's Data API off does not stop it
+  ([scheduled-jobs-in-process.md](scheduled-jobs-in-process.md#the-supabase-keep-alive)).
 - **Alarms**, emailed through SNS: the instance's EC2 status checks and burst
   CPU it is billed for, and a health check on the box every 5 minutes
   (Postgres up, PostgREST ready, disks under 80%, 100 MB of memory free) that

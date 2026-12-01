@@ -13,7 +13,7 @@ configuration change rather than a code change.
 | Call | Variables unset | Variables set |
 |---|---|---|
 | A table (`.from()`) or a database function (`.rpc()`), from any module | `SUPABASE_URL/rest/v1/`, with the service role key | `DATA_API_URL/rest/v1/`, with `DATA_API_SERVICE_KEY` |
-| Auth: `auth.admin.*` and `auth.getUser` (`src/routes/auth.mjs`, `src/purdueIdentity.mjs`) and the password check (`verifySupabasePassword` in `server.mjs`) | Supabase | Supabase |
+| Auth: `auth.admin.*` and `auth.getUser` (`src/routes/auth.mjs`, `src/purdueIdentity.mjs`, the keep-alive in `src/scheduledJobs.mjs`) and the password check (`verifySupabasePassword` in `server.mjs`) | Supabase | Supabase |
 | Storage: the marketplace photos (`src/marketplacePhotos.mjs`) | Supabase | Supabase |
 
 `server.mjs` still builds one supabase-js client (`createServerClient` in
