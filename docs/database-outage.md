@@ -119,11 +119,11 @@ edge gateway (`sb-gateway-version: 1`) even when the project is down.
    then the last lines of the one that is not `active`, for example
    `data-api.sh run 'journalctl -u postgrest -n 50 --no-pager'` (or
    `postgresql-boilerindy`), and the room left with
-   `data-api.sh run 'free -m; df -h / /srv/postgres'`. Leave Caddy's journal
-   alone unless you need it, and then read it in `data-api.sh shell`, never
-   through `run`, whose output Systems Manager keeps: an error line there
-   carries the failed request's headers, and Caddy hides `Authorization` but
-   not the `apikey` header, which holds the service key.
+   `data-api.sh run 'free -m; df -h / /srv/postgres'`. Caddy's journal holds
+   no key (Caddy hides `Authorization`, and a filter in the Caddyfile deletes
+   the `apikey` header), but an error line there carries the request's URL,
+   which can hold a user's id: read it in `data-api.sh shell` rather than
+   through `run`, whose output Systems Manager keeps.
 2. Restart it: `data-api.sh run 'systemctl restart postgrest'` (or `caddy`, or
    `postgresql-boilerindy`; PostgREST reconnects by itself once Postgres is
    back). When more than one is down, or `run` gets no answer, reboot the

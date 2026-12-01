@@ -213,13 +213,12 @@ leaving it for good.
 - **Health.** `data-api.sh probe` from anywhere; on the instance,
   `data-api.sh run 'systemctl is-active postgresql-boilerindy postgrest caddy'`
   and `data-api.sh run 'journalctl -u postgrest -u postgresql-boilerindy -n 50 --no-pager'`.
-  Keep Caddy's journal out of `run`, whose output Systems Manager keeps: an
-  error line there carries the failed request's headers, the `apikey` header
-  with the service key among them (Caddy hides only `Authorization` and the
-  cookies), so read it in `data-api.sh shell` if you must. The health check's
-  `pg_isready` runs as root, so Postgres logs `FATAL: role "root" does not
-  exist` every 5 minutes; that line is noise. What to do when something is
-  down: [database-outage.md](database-outage.md#recovering).
+  Caddy's error lines carry the failed request's URL and headers but no key:
+  Caddy hides `Authorization` and the cookies, and a filter in the Caddyfile
+  deletes the `apikey` header. The URL can hold a user's id, so read Caddy's
+  journal in `data-api.sh shell` rather than through `run`, whose output
+  Systems Manager keeps. What to do when something is down:
+  [database-outage.md](database-outage.md#recovering).
 - **Restart.** `data-api.sh run 'systemctl restart postgrest'` (or `caddy`,
   or `postgresql-boilerindy`); the whole instance with `systemctl reboot`,
   about a minute.
@@ -249,7 +248,11 @@ leaving it for good.
   then shows the swap as drift on `DataVolume`.
 - **The instance is replaceable.** The database lives on `DataVolume`, so a
   new instance finds it, mounts it at `/srv/postgres` and starts on the same
-  data; only a new `ImageId` replaces the instance, so leave it be.
+  data; only a new `ImageId` replaces the instance, so leave it be. The
+  first-boot script (`UserData` in the template) runs on a new instance
+  only, and a change to it makes the next `apply` stop and start the running
+  one (a minute or two offline): make the same change on the running
+  instance with `data-api.sh run` when it lands, and apply at a quiet hour.
 - **Removing it.** Delete the stack. The database volume leaves a final
   snapshot, which costs storage until deleted, and the Parameter Store
   secrets stay until deleted by hand.
