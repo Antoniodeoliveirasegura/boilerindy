@@ -99,47 +99,42 @@ hours can ask WidgetKit for its next timeline at that instant. On the server,
   "place": { "key": "riverwalk-apartments", "name": "Riverwalk Apartments", "routes": ["...as in places"] },
   "fetchedAt": "2026-10-30T10:40:26Z",
   "arrivals": [
-    { "routeId": 34, "routeNum": "7", "routeName": "Orange", "color": "#E68217", "at": "2026-10-30T10:50:26Z", "source": "position", "vehicleId": 41 },
     { "routeId": 19, "routeNum": "2", "routeName": "Gray", "color": "#83786F", "at": "2026-10-30T10:50:33Z", "source": "transloc", "vehicleId": 12 },
     { "routeId": 31, "routeNum": "1", "routeName": "Crimson", "color": "#990000", "at": "2026-10-30T10:51:43Z", "source": "transloc", "vehicleId": 28 }
   ]
 }
 ```
 
-(Gray and Crimson are TransLoc's estimates of that morning; the Orange bus
-five stops away is made up, as Orange had not started.)
+(TransLoc's estimates of that morning. Orange had not started, so it has no
+arrival.)
 
 - Sorted by `at`, at most the next two per route and eight in all. A place
   with no bus coming answers `arrivals: []`.
-- `vehicleId` is the bus: the vehicles feed's `VehicleID`, which TransLoc's
-  estimates name too, so a client can put a time on a bus it draws (the
-  website's Home does). `null` when neither named one.
-- `source: "transloc"` is TransLoc's own estimate (`GetStopArrivalTimes` for
-  the place's route stops). A route TransLoc gives no estimate for gets the
-  position-based one, `source: "position"`: the stops between each bus on the
-  route and the place, times two minutes (`src/transitEta.mjs`, ported from
-  the website's `describeBusEta`). A bus more than 300 m from every stop of
-  its route, or flagged off its route, gets none. A bus counts as at its
-  route's nearest stop, except where the route passes the same spot twice:
-  Blue and Yellow serve 404 Lot (inbound and outbound stops 13 m apart) and
-  16 Tech (31 m) on two passes of the loop. There a moving bus's `Heading`
-  picks the pass whose way into or out of its stop lies closest to it; a
-  stopped bus reports heading 0, which says nothing, so it keeps the nearest
-  stop. On 2026-10-30 a Yellow bus arriving at 404 Lot-Inbound was counted
-  from the outbound stop, 18 minutes from Michigan and Blackford where
-  TransLoc said 5; with its heading it reads 6. It is still a rough estimate;
-  how far off it runs is #549 item 3's shadow week.
+- `vehicleId` is the bus TransLoc's estimate names, the same number as the
+  vehicles feed's `VehicleID`, so a client can put a time on a bus it draws
+  (the website's Home does). `null` when it named none.
+- Every time is TransLoc's own estimate (`GetStopArrivalTimes` for the
+  place's route stops), and `source` is always `"transloc"`. A route TransLoc
+  gives no estimate for has no arrivals.
+- Until 2026-12-01 such a route got a position-based estimate instead,
+  `source: "position"`: the stops between each bus and the place, times two
+  minutes. #549 item 3's shadow week (2026-10-31 to 2026-11-08) scored it
+  against when the buses really came: for buses that came within 5 minutes,
+  the bus came 2+ minutes before the time it gave 27 to 52% of the time,
+  against 0 to 2% for TransLoc, and it could fill only 13 of the 59,972 route
+  slots TransLoc left empty (the findings are on #549). So it went. `source`
+  stays in the answer because the app's widget and Siri read it; a client
+  that draws a tilde for `"position"` no longer gets one.
 - One fill per place every 15 seconds at most, through the server's shared
-  cache, however many widgets show it; the bus positions come from the same
-  4 s cache as `/api/transit/vehicles`. Track this bus, the app's Live
+  cache, however many widgets show it. Track this bus, the app's Live
   Activity, reads the same cache from the push fast tick
   ([push-notifications.md](push-notifications.md#track-this-bus-the-live-activity)).
 - While TransLoc is down the last good answer keeps serving, with its own
-  `fetchedAt`, so the widget can tell how old it is. Positions more than a
-  minute old are not used for a new answer. With no estimates, no current
-  positions and no earlier answer the read answers 503 `transit_unavailable`.
-- A failing or unreadable estimates call is logged (`TransLoc arrivals: ...`,
-  a warning, not a Sentry event) at most every 10 minutes.
+  `fetchedAt`, so the widget can tell how old it is. With no earlier answer
+  the read answers 503 `transit_unavailable`.
+- A failing estimates call, or one whose times the parser cannot read, counts
+  as TransLoc down. It is logged (`TransLoc arrivals: ...`, a warning, not a
+  Sentry event) at most every 10 minutes.
 
 ### TransLoc's answer
 
@@ -173,8 +168,8 @@ and in `test/fixtures/transloc-stop-arrival-times.json`):
 The parser (`src/transitArrivals.mjs`) keeps a time only for a tracked bus
 (an `EstimateTime` or a `VehicleId`: a schedule-only time would be left out),
 drops departed buses and anything more than a minute past or two hours
-ahead, and never throws. An answer it cannot read leaves every route to the
-position estimate and logs a warning.
+ahead, and never throws. An answer with times it cannot read counts as a
+failed call (above) and logs a warning.
 
 ## One hall's day
 
