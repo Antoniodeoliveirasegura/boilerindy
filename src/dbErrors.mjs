@@ -185,6 +185,14 @@ export const DB_FEATURES = Object.freeze({
     'db/supabase-calendar-reminders.sql',
     'Could not update your profile.',
   ),
+  // The app's own Home layout, users.app_dashboard_layout: saving Home from
+  // the app's edit mode (PUT /api/me/app-dashboard). Reads never need it.
+  app_home_layout: dbFeature(
+    'app_home_layout',
+    "The app's Home layout",
+    'db/supabase-app-home-layout.sql',
+    'Could not save your Home layout.',
+  ),
   // The shared campus events table the ingest cron writes (#30).
   campus_events: dbFeature(
     'campus_events',

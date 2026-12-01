@@ -107,9 +107,69 @@ test('a failed write answers the standard 500 envelope without the database text
 
 test('every route sits behind requireAuth', async () => {
   await withApp({ user: null }, async ({ call }) => {
-    for (const [method, path] of [['GET', '/api/me/dashboard'], ['PUT', '/api/me/dashboard'], ['GET', '/api/me/services'], ['PUT', '/api/me/services']]) {
+    for (const [method, path] of [
+      ['GET', '/api/me/dashboard'], ['PUT', '/api/me/dashboard'],
+      ['GET', '/api/me/app-dashboard'], ['PUT', '/api/me/app-dashboard'],
+      ['GET', '/api/me/services'], ['PUT', '/api/me/services'],
+    ]) {
       const answer = await call(method, path, method === 'PUT' ? { layout: [] } : undefined)
       assert.equal(answer.status, 401, `${method} ${path}`)
     }
   })
+})
+
+// The app's own Home layout (the owner, 2026-12-01): "If I change it on the app,
+// its just the app and not the website." The app reads and writes
+// users.app_dashboard_layout, the website keeps users.dashboard_layout.
+test("GET /api/me/app-dashboard answers the app's own layout, never the website's", async () => {
+  const website = [{ id: 'gpa', size: 'full' }, { id: 'next-class', size: 'half', visible: false }]
+  // Never arranged in the app: the default, whatever the website saved. A row
+  // read before README step 62 has no such column at all, which reads the same.
+  for (const user of [{ id: 'u1', dashboard_layout: website, app_dashboard_layout: null }, { id: 'u1', dashboard_layout: website }]) {
+    await withApp({ user }, async ({ call }) => {
+      const answer = await call('GET', '/api/me/app-dashboard')
+      assert.equal(answer.status, 200)
+      assert.deepEqual(answer.body, { layout: defaultLayout() })
+    })
+  }
+  const app = [{ id: 'week-ahead', size: 'full' }, { id: 'not-a-widget' }, { id: 'next-class', size: 'huge' }]
+  await withApp({ user: { id: 'u1', dashboard_layout: website, app_dashboard_layout: app } }, async ({ call }) => {
+    const answer = await call('GET', '/api/me/app-dashboard')
+    assert.deepEqual(answer.body, { layout: normalizeLayout(app) })
+    assert.equal(answer.body.layout[0].id, 'week-ahead')
+    // The website's read is untouched by the app's layout.
+    const site = await call('GET', '/api/me/dashboard')
+    assert.deepEqual(site.body, { layout: normalizeLayout(website) })
+  })
+})
+
+test('PUT /api/me/app-dashboard stores the sanitized layout in the app column only, through the write limiter', async () => {
+  await withApp({ user: { id: 'u1' } }, async ({ call, supabase, limiterHits }) => {
+    const sent = [{ id: 'dining', size: 'half', visible: true }, { id: 'next-class', size: 'huge' }, { id: 'not-a-widget' }]
+    const put = await call('PUT', '/api/me/app-dashboard', { layout: sent })
+    assert.equal(put.status, 200)
+    assert.deepEqual(put.body, { layout: normalizeLayout(sent) })
+    assert.deepEqual(supabase.updates, [{ table: 'users', values: { app_dashboard_layout: normalizeLayout(sent) }, where: { id: 'u1' } }])
+    assert.deepEqual(limiterHits, ['PUT /api/me/app-dashboard'])
+  })
+})
+
+test('PUT /api/me/app-dashboard before README step 62 answers 503 app_home_layout_schema_missing', async () => {
+  const missing = { code: 'PGRST204', message: "Could not find the 'app_dashboard_layout' column of 'users' in the schema cache" }
+  const logged = []
+  const original = console.error
+  console.error = (...args) => logged.push(args.join(' '))
+  try {
+    await withApp({ user: { id: 'u1' }, updateError: missing }, async ({ call }) => {
+      const put = await call('PUT', '/api/me/app-dashboard', { layout: [] })
+      assert.equal(put.status, 503)
+      assert.deepEqual(put.body, {
+        error: { message: "The app's Home layout is not set up yet. Please try again later.", code: 'app_home_layout_schema_missing', status: 503 },
+      })
+    })
+  } finally {
+    console.error = original
+  }
+  // The operator hears which file to run, once.
+  assert.ok(logged.some((line) => line.includes('db/supabase-app-home-layout.sql')), logged.join('\n'))
 })

@@ -5,8 +5,9 @@
 // live in the shared, I/O-free `widgetLayout.mjs` factory so the Services board
 // can reuse them verbatim; this module just supplies the home catalogue and
 // re-exports the resulting helpers. Shared verbatim by the server
-// (PUT /api/me/dashboard) and the frontend. Untrusted input (DB row, request
-// body, localStorage) is always run through normalizeLayout before use.
+// (PUT /api/me/dashboard, and PUT /api/me/app-dashboard for the app's own Home)
+// and the frontend. Untrusted input (DB row, request body, localStorage) is
+// always run through normalizeLayout before use.
 
 import { createWidgetLayout, WIDGET_SIZES } from './widgetLayout.mjs'
 
