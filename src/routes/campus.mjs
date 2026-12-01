@@ -22,9 +22,6 @@ const TRANSLOC_STATIC_TTL_MS = 10 * 60 * 1000 // routes/stops barely change
 const TRANSLOC_VEHICLES_TTL_MS = 4 * 1000 // live positions: just under the 5 s poll, so each poll can bring new ones
 const TRANSLOC_ARRIVALS_TTL_MS = 15 * 1000 // one upstream call per place per 15 s, however many widgets show it
 const TRANSLOC_TIMEOUT_MS = 8000
-// Bus positions older than this, a copy the cache keeps serving while TransLoc
-// is down, are too old for the position estimate.
-const POSITIONS_MAX_AGE_MS = 60 * 1000
 // A failing or unreadable estimates call is logged at most this often, so an
 // outage or an unknown payload shape does not fill the log every 15 s.
 const ARRIVALS_WARN_EVERY_MS = 10 * 60 * 1000
@@ -114,39 +111,31 @@ export function createTransitReads({ getCached }) {
   function warnArrivals(message) {
     if (Date.now() - arrivalsWarnedAt < ARRIVALS_WARN_EVERY_MS) return
     arrivalsWarnedAt = Date.now()
-    console.warn(`TransLoc arrivals: ${message}; routes without estimates answer from bus positions`)
+    console.warn(`TransLoc arrivals: ${message}; the last good answer keeps serving`)
   }
 
-  // One place's arrivals: TransLoc's estimates for its route stops and the
-  // bus positions, fetched together. Either alone still answers, since a
-  // route without an estimate falls back to the positions; with neither there
-  // is nothing current to say, so this throws and the cache serves the last
-  // good answer, or the route answers 503.
+  // One place's arrivals: TransLoc's estimates for its route stops, the only
+  // times the read gives (src/transitArrivals.mjs says why). A failed call, or
+  // times in a shape the parser does not read, leaves nothing current to say,
+  // so this throws and the cache serves the last good answer, or the route
+  // answers 503.
   async function loadArrivals(index, place) {
     const now = Date.now()
     const routeStopIds = place.stops.map((stop) => stop.routeStopId)
     const url = `${TRANSLOC_API}/GetStopArrivalTimes?apiKey=${TRANSLOC_API_KEY}&routeStopIDs=${routeStopIds.join(',')}&timesPerStop=${MAX_PER_ROUTE}`
-    const [estimates, vehicles] = await Promise.all([
-      fetchUpstreamJson('TransLoc', url, { timeoutMs: TRANSLOC_TIMEOUT_MS }).then(
-        (payload) => {
-          const parsed = parseStopArrivalTimes(payload, { now, routeStopIds })
-          if (unreadTimes(payload, parsed)) warnArrivals('the estimates came in a shape the parser does not read')
-          return parsed
-        },
-        (error) => {
-          warnArrivals(`no estimates (${error?.message || error})`)
-          return null
-        },
-      ),
-      loadVehicles().then(
-        (positions) => (now - positions?.fetchedAt <= POSITIONS_MAX_AGE_MS && Array.isArray(positions.rows) ? positions.rows : null),
-        () => null,
-      ),
-    ])
-    if (estimates == null && vehicles == null) {
-      throw new UpstreamError('TransLoc', 'network', { body: 'no arrival estimates and no current bus positions' })
+    let payload
+    try {
+      payload = await fetchUpstreamJson('TransLoc', url, { timeoutMs: TRANSLOC_TIMEOUT_MS })
+    } catch (error) {
+      warnArrivals(`no estimates (${error?.message || error})`)
+      throw error
     }
-    return buildArrivals({ place, index, estimates: estimates ?? [], vehicles: vehicles ?? [], now })
+    const estimates = parseStopArrivalTimes(payload, { now, routeStopIds })
+    if (unreadTimes(payload, estimates)) {
+      warnArrivals('the estimates came in a shape the parser does not read')
+      throw new UpstreamError('TransLoc', 'status', { status: 200, body: 'arrival times in a shape the parser does not read' })
+    }
+    return buildArrivals({ place, index, estimates, now })
   }
 
   // One place's arrivals through its 15 s cache, which every widget, Siri

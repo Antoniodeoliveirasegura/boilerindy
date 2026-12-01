@@ -62,7 +62,7 @@ import {
 import { favoritesComingUp, locationMenus, openState, splitStations, todaysMealHeading } from '../lib/dining'
 import { favoritesOnTodaysMenu, normalizeItemName } from '../lib/diningFavorites'
 import { defaultMeal } from '../../../src/diningMeals.mjs'
-import { AVG_STOP_MINUTES, findStopIndex } from '../../../src/transitEta.mjs'
+import { findStopIndex } from '../../../src/transitEta.mjs'
 import { useMyCalendar, useMyClasses, useMyDiningFavorites, useTaskMeta, type TaskMeta } from '../lib/queries/userData'
 import { taskMetaFromLocalStore } from '../lib/taskLocalStore'
 import PageTitle from '../components/PageTitle'
@@ -373,10 +373,11 @@ function userStopOnRoute(routeStops: any[], userLoc: { lat: number; lon: number 
 }
 
 /**
- * Plain-language ETA from this bus to the user's nearest stop on its route,
- * counted in stops. Falls back to a generic description when user location or
- * stop data is missing. A row shows TransLoc's own time instead when it has
- * one (issue #549, translocEtaText).
+ * Where this bus is, in plain language: the stops between it and the user's
+ * nearest stop on its route, or a generic description when user location or
+ * stop data is missing. No minutes: a row shows TransLoc's own time instead
+ * when it has one (issue #549, translocEtaText), and the two-minutes-a-stop
+ * guess this used to add was dropped after #549's shadow week measured it.
  */
 function describeBusEta(
   vehicle: any,
@@ -413,9 +414,8 @@ function describeBusEta(
     if (stopsAway === 0) {
       return `At your stop - ${userStopName}`
     }
-    const etaMin = stopsAway * AVG_STOP_MINUTES
     const stopWord = stopsAway === 1 ? 'stop' : 'stops'
-    return `${stopsAway} ${stopWord} from you (${userStopName}), ~${etaMin} min`
+    return `${stopsAway} ${stopWord} from you (${userStopName})`
   }
 
   // Fallback: no user location - describe bus position generically
@@ -425,10 +425,7 @@ function describeBusEta(
   }
   const dist = nearestBusStop.meters
   if (dist < 150) return `At ${nearestBusStop.description}`
-  if (!moving) return `Near ${nearestBusStop.description}, stopped`
-  const avgMps = (speed > 1 ? speed : 12) * 0.44704
-  const etaMin = Math.max(1, Math.round(dist / avgMps / 60))
-  return `~${etaMin} min from ${nearestBusStop.description}`
+  return `Near ${nearestBusStop.description}, ${moving ? 'moving' : 'stopped'}`
 }
 
 /** Avoid "Today 12:00 AM" for calendar blocks that start at local midnight (common all-day pattern). */

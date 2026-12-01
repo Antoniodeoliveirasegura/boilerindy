@@ -84,6 +84,17 @@ export function createCampusEventsPublicRouter({
   return router
 }
 
+// Why a source failed, for the run line: its error without the source key it
+// starts with, on one line and cut short, since a refusal carries the start
+// of the site's page ("iu_events responded 500: ..." reads as
+// "iu_events=failed (responded 500: ...)").
+const FAILURE_REASON_MAX = 160
+function failureReason({ key, error }) {
+  let reason = String(error || 'no reason given').replace(/\s+/g, ' ').trim()
+  if (reason.startsWith(`${key} `)) reason = reason.slice(key.length + 1)
+  return reason.length > FAILURE_REASON_MAX ? `${reason.slice(0, FAILURE_REASON_MAX - 3)}...` : reason
+}
+
 function wantsDryRun(req) {
   const flag = String(req.query?.dryRun ?? '').trim().toLowerCase()
   return ['1', 'true', 'yes', 'on'].includes(flag) || req.body?.dryRun === true
@@ -164,10 +175,11 @@ export function createCampusEventsRouter({
         if (directory?.ok) clubs = directory.clubs
       }
       const summary = await runCampusEventsIngest({ ...ingestOptions, client: supabase, dryRun, engageEnabled, downtownEnabled, libraryEnabled, clubs, classify })
-      // A downtown source left out before README step 49 reads as skipped.
+      // A downtown source left out before README step 49 reads as skipped
+      // (its own warning says why), and one that failed says why.
       const brief = summary.sources
         .filter((s) => s.enabled)
-        .map((s) => `${s.key}=${s.ok ? s.rows : s.schemaMissing ? 'skipped' : 'failed'}`)
+        .map((s) => `${s.key}=${s.ok ? s.rows : s.schemaMissing ? 'skipped' : `failed (${failureReason(s)})`}`)
         .join(' ')
       const jev = summary.classify?.mode
         ? `, jev ${summary.classify.mode}: ${summary.classify.reused} reused, ${summary.classify.asked} asked, ${summary.classify.failed} failed, ${summary.classify.deferred} left for the next run`

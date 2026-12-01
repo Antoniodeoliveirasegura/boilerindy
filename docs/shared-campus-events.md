@@ -201,9 +201,12 @@ walk from campus, but they are not the campus, so its rows say so (venue
   That is one request a run, so the crawl delay never comes up, and the
   ingest keeps its own window from it: not over before today on the campus
   calendar, starting within 60 days (`inTribeWindow` in
-  `src/campusEventsIngest.mjs`). Should the list outgrow 50 listings, the run
-  reads the first page, reports the source incomplete and does not sweep it,
-  since a second page needs `?page=`.
+  `src/campusEventsIngest.mjs`). The list is in start order, so after it
+  outgrew 50 listings (97 on 2026-11-30, once the park had moved its old
+  Indianapolis Indians games to 2027) the first page still holds the whole
+  window, as long as it runs past it. Should the window alone outgrow 50
+  listings, the run reads the first page, reports the source incomplete and
+  does not sweep it, since a second page needs `?page=`.
 - Terms, checked 2026-10-24: no key, and no terms of use. The site's page
   sitemap lists none, and its footer links only a privacy policy, which is
   WordPress's default text (comments, cookies, embedded content) and says

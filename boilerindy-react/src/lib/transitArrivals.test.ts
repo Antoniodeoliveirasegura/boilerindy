@@ -41,7 +41,7 @@ test("TransLoc's time for the row's own bus, in minutes to the student's stop", 
 })
 
 test('no TransLoc time leaves the row to the stop count', () => {
-  // The Orange time is the server's own position estimate, not TransLoc's.
+  // The Orange time is a position estimate, as the server sent until 2026-12-01, not TransLoc's.
   expect(translocEtaText(RIVERWALK, 41, NOW)).toBeNull()
   // A bus the answer does not name, no bus, no answer, a broken time.
   expect(translocEtaText(RIVERWALK, 99, NOW)).toBeNull()

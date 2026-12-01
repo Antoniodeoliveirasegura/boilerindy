@@ -13,8 +13,9 @@ import {
 import { routeHours } from '../src/transitHours.mjs'
 import { buildTransitIndex } from '../src/transitPlaces.mjs'
 
-// Issue #549: the arrivals answer. TransLoc's own estimates come first; a
-// route with none gets the position-based estimate.
+// Issue #549: the arrivals answer, TransLoc's own estimates only. A route with
+// none has no arrivals: the position-based estimate it used to get went after
+// #549's shadow week (src/transitArrivals.mjs says why).
 //
 // transloc-stop-arrival-times.json is the JagLine relay's unfiltered
 // GetStopArrivalTimes answer of 2026-10-30, whose Date header read NOW below,
@@ -115,15 +116,9 @@ test('unreadTimes flags an answer with times the parser could not read', () => {
   assert.equal(unreadTimes('', []), false)
 })
 
-// An Orange bus at Michigan and Blackford reporting an old RouteID (29, a
-// hidden Orange variant): five Orange stops from Riverwalk Apartments.
-const ORANGE_AT_BLACKFORD = { VehicleID: 41, RouteID: 29, Latitude: 39.774493, Longitude: -86.170475, IsOnRoute: true }
-// A Crimson bus, which must not add to Crimson's TransLoc estimates.
-const CRIMSON_AT_LONG_HALL = { VehicleID: 27, RouteID: 31, Latitude: 39.774708, Longitude: -86.179089, IsOnRoute: true }
-
-test('Riverwalk Apartments: TransLoc for Gray and Crimson, the position estimate for Orange, soonest first', () => {
+test('Riverwalk Apartments: TransLoc for Gray and Crimson, soonest first, and nothing for Orange, which TransLoc gave no time for', () => {
   const estimates = parseStopArrivalTimes(ARRIVALS, { now: NOW, routeStopIds: RIVERWALK.stops.map((s) => s.routeStopId) })
-  const answer = buildArrivals({ place: RIVERWALK, index: INDEX, estimates, vehicles: [ORANGE_AT_BLACKFORD, CRIMSON_AT_LONG_HALL], now: NOW })
+  const answer = buildArrivals({ place: RIVERWALK, index: INDEX, estimates, now: NOW })
   const { crimson, gray, orange } = routes
   // The place's routes carry their hours, as in places; an arrival names its route without them.
   const withHours = (route) => ({ ...route, hours: routeHours(route.routeNum) })
@@ -131,8 +126,7 @@ test('Riverwalk Apartments: TransLoc for Gray and Crimson, the position estimate
     place: { key: 'riverwalk-apartments', name: 'Riverwalk Apartments', routes: [crimson, gray, orange].map(withHours) },
     fetchedAt: '2026-10-30T10:40:26Z',
     arrivals: [
-      // Each names its bus: the vehicles feed's VehicleID, or TransLoc's VehicleId.
-      { ...orange, at: '2026-10-30T10:50:26Z', source: 'position', vehicleId: 41 },
+      // Each names its bus: TransLoc's VehicleId, the vehicles feed's VehicleID.
       { ...gray, at: '2026-10-30T10:50:33Z', source: 'transloc', vehicleId: 12 },
       { ...crimson, at: '2026-10-30T10:51:43Z', source: 'transloc', vehicleId: 28 },
     ],
@@ -140,17 +134,8 @@ test('Riverwalk Apartments: TransLoc for Gray and Crimson, the position estimate
 })
 
 test('Michigan and Blackford at the sample\'s moment: TransLoc for the three routes running, none for the two that were not', () => {
-  // The buses the vehicles feed reported in the same minute.
-  const vehicles = [
-    { VehicleID: 1, RouteID: 27, Latitude: 39.788424, Longitude: -86.185953, GroundSpeed: 0, Heading: 0, IsOnRoute: true },
-    { VehicleID: 11, RouteID: 27, Latitude: 39.774708, Longitude: -86.179089, GroundSpeed: 7.99928417304, Heading: 277, IsOnRoute: true },
-    { VehicleID: 26, RouteID: 32, Latitude: 39.78853, Longitude: -86.18613, GroundSpeed: 0, Heading: 0, IsOnRoute: true },
-    { VehicleID: 9, RouteID: 32, Latitude: 39.7773, Longitude: -86.17584, GroundSpeed: 9.9991052163, Heading: 270, IsOnRoute: true },
-    { VehicleID: 28, RouteID: 31, Latitude: 39.77199, Longitude: -86.18365, GroundSpeed: 0.99991052163, Heading: 181, IsOnRoute: true },
-    { VehicleID: 12, RouteID: 19, Latitude: 39.77443, Longitude: -86.17625, GroundSpeed: 23.00017893378, Heading: 93, IsOnRoute: true },
-  ]
   const estimates = parseStopArrivalTimes(ARRIVALS, { now: NOW, routeStopIds: BLACKFORD.stops.map((s) => s.routeStopId) })
-  const { arrivals } = buildArrivals({ place: BLACKFORD, index: INDEX, estimates, vehicles, now: NOW })
+  const { arrivals } = buildArrivals({ place: BLACKFORD, index: INDEX, estimates, now: NOW })
   const { crimson, gray, yellow } = routes
   assert.deepEqual(arrivals, [
     { ...gray, at: '2026-10-30T10:41:57Z', source: 'transloc', vehicleId: 12 },
@@ -162,24 +147,13 @@ test('Michigan and Blackford at the sample\'s moment: TransLoc for the three rou
 
 test('an arrival with no bus named says vehicleId null', () => {
   const estimates = [{ routeId: 31, routeStopId: 369, at: NOW + 5 * MIN, vehicleId: null, arriving: false }]
-  const { arrivals } = buildArrivals({ place: RIVERWALK, index: INDEX, estimates, vehicles: [{ RouteID: 34, Latitude: 39.774493, Longitude: -86.170475 }], now: NOW })
-  assert.deepEqual(arrivals.map((a) => [a.routeName, a.source, a.vehicleId]), [['Crimson', 'transloc', null], ['Orange', 'position', null]])
+  const { arrivals } = buildArrivals({ place: RIVERWALK, index: INDEX, estimates, now: NOW })
+  assert.deepEqual(arrivals.map((a) => [a.routeName, a.source, a.vehicleId]), [['Crimson', 'transloc', null]])
 })
 
-test('when the parser finds nothing, every route falls back to the bus positions', () => {
-  const answer = buildArrivals({ place: RIVERWALK, index: INDEX, estimates: [], vehicles: [ORANGE_AT_BLACKFORD, CRIMSON_AT_LONG_HALL], now: NOW })
-  // Crimson: Long Hall is three stops before Riverwalk Apartments.
-  assert.deepEqual(
-    answer.arrivals.map((a) => [a.routeName, (Date.parse(a.at) - NOW) / MIN, a.source]),
-    [
-      ['Crimson', 6, 'position'],
-      ['Orange', 10, 'position'],
-    ],
-  )
-})
-
-test('a place with no bus coming answers an empty list', () => {
-  const answer = buildArrivals({ place: RIVERWALK, index: INDEX, estimates: [], vehicles: [], now: NOW })
+test('a place TransLoc gives no estimates for answers an empty list, with no position estimate in their place', () => {
+  // The bus positions the read once counted stops from are no longer an input.
+  const answer = buildArrivals({ place: RIVERWALK, index: INDEX, estimates: [], now: NOW })
   assert.deepEqual(answer.arrivals, [])
   assert.equal(answer.place.key, 'riverwalk-apartments')
 })
@@ -193,7 +167,7 @@ test('estimates count only at the place\'s own stops, under the route a variant 
     // A route the table does not know.
     { routeId: 999, routeStopId: 369, at: NOW + MIN, vehicleId: 3, arriving: false },
   ]
-  const answer = buildArrivals({ place: RIVERWALK, index: INDEX, estimates, vehicles: [], now: NOW })
+  const answer = buildArrivals({ place: RIVERWALK, index: INDEX, estimates, now: NOW })
   assert.deepEqual(answer.arrivals.map((a) => [a.routeName, (Date.parse(a.at) - NOW) / MIN, a.source]), [['Crimson', 7, 'transloc']])
 })
 
@@ -205,7 +179,7 @@ test('at most two per route and eight in all', () => {
   const estimates = BLACKFORD.stops.flatMap(({ routeId, routeStopId }, r) =>
     [1, 2, 3].map((n) => ({ routeId, routeStopId, at: NOW + (r * 10 + n) * MIN, vehicleId: r * 10 + n, arriving: false })),
   )
-  const { arrivals } = buildArrivals({ place: BLACKFORD, index: INDEX, estimates, vehicles: [], now: NOW })
+  const { arrivals } = buildArrivals({ place: BLACKFORD, index: INDEX, estimates, now: NOW })
   // Each route's third bus is left out, and Orange, ninth, is past the eight.
   assert.deepEqual(
     arrivals.map((a) => [a.routeName, (Date.parse(a.at) - NOW) / MIN]),

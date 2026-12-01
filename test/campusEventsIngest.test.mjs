@@ -24,6 +24,7 @@ import {
   liveWhalePageUrl,
   localistPageUrl,
   runCampusEventsIngest,
+  tribePageRunsPastWindow,
   tribePageUrl,
 } from '../src/campusEventsIngest.mjs'
 import { sourceByKey } from '../src/sharedEvents.mjs'
@@ -37,6 +38,11 @@ const THESPOT = fixture('campus-events-thespot.json')
 // White River State Park's list as fetched at 17:30 in Indianapolis on 2026-10-24.
 const WRSP = fixture('campus-events-wrsp.json')
 const WRSP_NOW = new Date('2026-10-24T21:30:00.000Z')
+// The park's first page as fetched on 2026-11-30, trimmed to what the paging
+// reads (ids, titles, dates): 97 listings over two pages since it moved its old
+// Indianapolis Indians home games to the 2027 season on 2026-11-24.
+const WRSP_TWO_PAGES = fixture('campus-events-wrsp-2026-11-30.json')
+const WRSP_TWO_PAGES_NOW = new Date('2026-11-30T12:00:00.000Z')
 // Nine events of IU Indy athletics' calendar file as fetched on 2026-10-26: in
 // a run's window from the 17th or the 24th, three home games (October 29 and
 // 30, the November 19 swim meet) and three away ones.
@@ -587,12 +593,57 @@ test("the park's listings are kept from today on the campus calendar to 60 days 
   assert.deepEqual(calls.map((c) => c.url), [PARK_URL])
   assert.equal(calls[0].headers['user-agent'], 'BoilerIndy campus app (+https://www.boilerindy.app)')
   assert.deepEqual(result, { listings: kept, pages: 1, complete: true, error: null })
+})
 
-  // A list that outgrows its one page reads as incomplete: page 2 would need `?page=`.
-  const longer = fakeFetch(() => json({ ...WRSP, total_pages: 2 }))
-  const cut = await fetchSourceListings(source, { fetchImpl: longer.fetchImpl, now: WRSP_NOW, sleep: noSleep, log: quiet })
-  assert.equal(longer.calls.length, 1)
+test("on 2026-11-30 the park's list had two pages; the first runs past the window, so its one request reads all of it", async () => {
+  const source = sourceByKey('wrsp_events')
+  assert.deepEqual(
+    [WRSP_TWO_PAGES.total, WRSP_TWO_PAGES.total_pages, WRSP_TWO_PAGES.events.length, WRSP_TWO_PAGES.events.at(-1).start_date],
+    [97, 2, 50, '2027-06-10 19:05:00'],
+  )
+  const { fetchImpl, calls } = fakeFetch(() => json(WRSP_TWO_PAGES))
+  const result = await fetchSourceListings(source, { fetchImpl, now: WRSP_TWO_PAGES_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual(calls.map((c) => c.url), [PARK_URL])
+  assert.deepEqual([result.complete, result.error, result.pages], [true, null, 1])
+  // Christmas at the Zoo on December 2 to the free admission day on January 18;
+  // the window ends on January 29, and the next listing is the Indians' April 6 game.
+  assert.deepEqual(result.listings.map((raw) => raw.id), [6818, 2950, 2983, 7074, 2794, 5865, 2993, 6819, 6916, 4548, 7154, 5989, 5993, 4865])
+})
+
+test('a park list longer than its page reads as incomplete when the page ends inside the window or is out of start order', async () => {
+  const source = sourceByKey('wrsp_events')
+  // The 2026-10-24 page in start order with a second page behind it: complete.
+  const longer = fakeFetch(() => json({ ...WRSP, total: 97, total_pages: 2 }))
+  const whole = await fetchSourceListings(source, { fetchImpl: longer.fetchImpl, now: WRSP_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual([whole.complete, whole.error, whole.listings.length], [true, null, 19])
+
+  // Its window's listings alone: page 2 may hold more of them, and would need
+  // `?page=`, so the run writes these and does not sweep the source.
+  const inWindow = WRSP.events.filter((raw) => inTribeWindow(raw, source, WRSP_NOW))
+  const full = fakeFetch(() => json({ ...WRSP, events: inWindow, total: 97, total_pages: 2 }))
+  const cut = await fetchSourceListings(source, { fetchImpl: full.fetchImpl, now: WRSP_NOW, sleep: noSleep, log: quiet })
+  assert.equal(full.calls.length, 1)
   assert.deepEqual([cut.complete, cut.error, cut.listings.length], [false, 'wrsp_events has more than 1 page', 19])
+
+  // A page out of start order says nothing about the next one.
+  const reversed = fakeFetch(() => json({ ...WRSP, events: [...WRSP.events].reverse(), total: 97, total_pages: 2 }))
+  const unordered = await fetchSourceListings(source, { fetchImpl: reversed.fetchImpl, now: WRSP_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual([unordered.complete, unordered.error, unordered.listings.length], [false, 'wrsp_events has more than 1 page', 19])
+})
+
+test('tribePageRunsPastWindow needs a page in start order whose last listing starts after the window', () => {
+  // From 17:30 on October 24 the park's 60 days end on December 23.
+  const source = sourceByKey('wrsp_events')
+  const page = (...starts) => starts.map((start, i) => ({ id: i + 1, start_date: start, end_date: start }))
+  const pastWindow = (events) => tribePageRunsPastWindow(events, source, WRSP_NOW)
+  assert.equal(pastWindow(page('2026-10-25 10:00:00', '2026-12-24 00:00:00')), true)
+  // Late on the window's last day on the campus clock, already the 24th in UTC.
+  assert.equal(pastWindow(page('2026-10-25 10:00:00', '2026-12-23 23:59:59')), false)
+  assert.equal(pastWindow(page('2027-04-06 18:35:00', '2027-04-06 18:35:00')), true) // two at one time keep the order
+  assert.equal(pastWindow(page('2027-01-05 10:00:00', '2026-12-01 10:00:00')), false) // out of order
+  assert.equal(pastWindow(page('TBA', '2027-01-05 10:00:00')), false) // a start it cannot read
+  assert.equal(pastWindow([]), false)
+  assert.equal(pastWindow(undefined), false)
 })
 
 test('with CAMPUS_EVENTS_DOWNTOWN off the park is never fetched, and the run and its summary are what they were', async () => {
