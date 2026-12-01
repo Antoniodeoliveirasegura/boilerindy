@@ -276,8 +276,9 @@ test('arrivals: a bad or unknown stop answers 400 or 404, never stored, without 
   )
 })
 
-test('arrivals: TransLoc\'s estimates for the place\'s route stops, positions for the rest, cached 15 s per place', async () => {
+test('arrivals: TransLoc\'s estimates for the place\'s route stops and no bus positions, cached 15 s per place', async () => {
   await withFakeTransloc(
+    // Orange has a bus on the map but no estimate: it gets no arrival.
     (url) => (url.includes('/GetStopArrivalTimes?') ? json(ARRIVALS) : json([ORANGE_AT_BLACKFORD])),
     async (urls) => {
       await withApp({ cached: { 'transit:stops': STOPS, 'transit:routes': ROUTES } }, async ({ base, cacheCalls }) => {
@@ -293,59 +294,57 @@ test('arrivals: TransLoc\'s estimates for the place\'s route stops, positions fo
         assert.deepEqual(
           answer.arrivals.map((a) => [a.routeNum, a.routeName, seconds(a.at), a.source]),
           [
-            ['7', 'Orange', 600, 'position'],
             ['2', 'Gray', 607, 'transloc'],
             ['1', 'Crimson', 677, 'transloc'],
           ],
         )
-        assert.deepEqual(urls.sort(), [
-          `${TRANSLOC}/GetMapVehiclePoints?apiKey=transloc-test-key&isPublicMap=true`,
-          `${TRANSLOC}/GetStopArrivalTimes?apiKey=transloc-test-key&routeStopIDs=243,369,409&timesPerStop=2`,
-        ])
+        assert.deepEqual(urls, [`${TRANSLOC}/GetStopArrivalTimes?apiKey=transloc-test-key&routeStopIDs=243,369,409&timesPerStop=2`])
         assert.deepEqual(
           cacheCalls.filter((call) => call.key.startsWith('transit:arrivals') || call.key === 'transit:vehicles'),
-          [
-            { key: 'transit:arrivals:riverwalk-apartments', ttlMs: 15 * 1000 },
-            { key: 'transit:vehicles', ttlMs: 4 * 1000 },
-          ],
+          [{ key: 'transit:arrivals:riverwalk-apartments', ttlMs: 15 * 1000 }],
         )
       })
     },
   )
 })
 
-test('arrivals: estimates the relay will not give or the parser cannot read leave every route to the positions, logged once', async (t) => {
+test('arrivals: estimates the relay will not give or the parser cannot read count as TransLoc down, logged once', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {})
-  // The relay's answer without a usable key: 200 with an empty body.
+  // The rate-limited line from the arrivals read, apart from the route's own line on each 503.
+  const arrivalsWarnings = () => warn.mock.calls.map((call) => String(call.arguments[0])).filter((line) => line.startsWith('TransLoc arrivals: '))
+  const unavailable = { error: { message: 'Bus times are not available right now.', status: 503, code: 'transit_unavailable' } }
+  // The relay's answer without a usable key: 200 with an empty body. With no
+  // earlier answer to serve, both places answer 503, even with a bus on the map.
   await withFakeTransloc(
     (url) => (url.includes('/GetStopArrivalTimes?') ? new Response('', { status: 200 }) : json([ORANGE_AT_BLACKFORD])),
-    async () => {
+    async (urls) => {
       await withApp({ cached: { 'transit:stops': STOPS, 'transit:routes': ROUTES } }, async ({ base }) => {
         for (const stop of ['riverwalk-apartments', 'michigan-and-university']) {
           const res = await fetch(`${base}/api/transit/arrivals?stop=${stop}`)
-          assert.equal(res.status, 200)
-          const { arrivals } = await res.json()
-          assert.ok(arrivals.every((a) => a.source === 'position'), stop)
-          assert.ok(arrivals.some((a) => a.routeName === 'Orange'), stop)
+          assert.equal(res.status, 503, stop)
+          assert.equal(res.headers.get('cache-control'), 'no-store')
+          assert.deepEqual(await res.json(), unavailable)
         }
       })
+      assert.ok(urls.every((url) => url.includes('/GetStopArrivalTimes?')), 'no bus positions asked for')
     },
   )
-  assert.equal(warn.mock.callCount(), 1)
-  assert.match(warn.mock.calls[0].arguments[0], /no estimates \(TransLoc responded 200: invalid JSON body\)/)
+  assert.equal(arrivalsWarnings().length, 1)
+  assert.match(arrivalsWarnings()[0], /no estimates \(TransLoc responded 200: invalid JSON body\); the last good answer keeps serving/)
 
-  // Times in a shape the parser does not know.
+  // Times in a shape the parser does not know: not "no bus coming".
   await withFakeTransloc(
     (url) => (url.includes('/GetStopArrivalTimes?') ? json([{ RouteId: 31, RouteStopId: 369, Times: [{ Minutes: 4 }] }]) : json([])),
     async () => {
       await withApp({ cached: { 'transit:stops': STOPS, 'transit:routes': ROUTES } }, async ({ base }) => {
         const res = await fetch(`${base}/api/transit/arrivals?stop=riverwalk-apartments`)
-        assert.deepEqual((await res.json()).arrivals, [])
+        assert.equal(res.status, 503)
+        assert.deepEqual(await res.json(), unavailable)
       })
     },
   )
-  assert.equal(warn.mock.callCount(), 2)
-  assert.match(warn.mock.calls[1].arguments[0], /shape the parser does not read/)
+  assert.equal(arrivalsWarnings().length, 2)
+  assert.match(arrivalsWarnings()[1], /shape the parser does not read/)
 })
 
 test('arrivals: with TransLoc down and no answer yet, 503 never stored; a bug answers 500', async (t) => {
@@ -389,7 +388,8 @@ test('arrivals: while TransLoc is down the last good answer keeps serving, with 
       await withApp({ cache }, async ({ base }) => {
         const first = await (await fetch(`${base}/api/transit/arrivals?stop=riverwalk-apartments`)).json()
         assert.equal(first.fetchedAt, '2026-10-30T10:40:26Z')
-        assert.equal(first.arrivals.length, 3)
+        // Gray and Crimson by TransLoc; Orange, with no estimate, has none.
+        assert.deepEqual(first.arrivals.map((a) => a.routeName), ['Gray', 'Crimson'])
 
         // Within 15 s the cached answer is served without asking TransLoc.
         const asked = urls.length
@@ -397,13 +397,15 @@ test('arrivals: while TransLoc is down the last good answer keeps serving, with 
         assert.deepEqual(await (await fetch(`${base}/api/transit/arrivals?stop=riverwalk-apartments`)).json(), first)
         assert.equal(urls.length, asked)
 
-        // TransLoc goes down; a minute on, the last bus positions are too old to use.
+        // TransLoc goes down; a minute on, past the 15 s cache, the last good
+        // answer still serves.
         up = false
         t.mock.timers.tick(61 * 1000)
         const res = await fetch(`${base}/api/transit/arrivals?stop=riverwalk-apartments`)
         assert.equal(res.status, 200)
         assert.deepEqual(await res.json(), first)
         assert.ok(urls.length > asked, 'TransLoc was asked again')
+        assert.ok(!urls.some((url) => url.includes('/GetMapVehiclePoints?')), 'no bus positions asked for')
       })
     },
   )

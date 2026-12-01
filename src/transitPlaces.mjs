@@ -101,7 +101,9 @@ const byRoute = (a, b) =>
  * - `byKey`: key -> place.
  * - `routeStops`: canonical routeId -> its stops in feed order, deduped by
  *   RouteStopID like the website's getOrderedStopsForRoute, each
- *   { routeStopId, lat, lon, placeKey }: what the position estimate counts.
+ *   { routeStopId, lat, lon, placeKey }. The arrivals read counted stops
+ *   along them until its position estimate went on 2026-12-01; the tests
+ *   still read real routes from them.
  *
  * A name shared by rows farther apart than PLACE_RADIUS_METERS makes several
  * places, keyed "<slug>", "<slug>-2" and so on in feed order. Rows without a

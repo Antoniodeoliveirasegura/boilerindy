@@ -9,6 +9,8 @@ import { haversineMeters } from './transitShared'
 
 export type TransitPlaceRoute = { routeId: number; routeNum: string; routeName: string; color: string }
 export type TransitPlace = { key: string; name: string; lat: number; lon: number; routes: TransitPlaceRoute[] }
+// `source` is always 'transloc' since 2026-12-01; 'position' was the server's
+// own estimate before #549's shadow week dropped it, and Home never shows one.
 export type TransitArrival = TransitPlaceRoute & { at: string; source: 'transloc' | 'position'; vehicleId: number | null }
 export type TransitArrivals = {
   place: { key: string; name: string; routes: TransitPlaceRoute[] }

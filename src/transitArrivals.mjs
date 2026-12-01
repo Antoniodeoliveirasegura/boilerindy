@@ -1,18 +1,23 @@
 // The next buses at a place, for GET /api/transit/arrivals (issue #549):
-// TransLoc's own estimates first, and for a route TransLoc gives none for,
-// the position-based estimate (src/transitEta.mjs), each arrival saying which
-// it is. Pure: the router fetches, this reads.
+// TransLoc's own estimates only. Pure: the router fetches, this reads.
+//
+// A route TransLoc gives no estimate for has no arrivals. It used to get a
+// position-based one (the stops between the bus and the place, times two
+// minutes); #549's shadow week (2026-10-31 to 2026-11-08) measured it against
+// when the buses really came. For buses that came within 5 minutes, the bus
+// came 2+ minutes before the time it gave 27 to 52% of the time, against 0 to
+// 2% for TransLoc, and it could fill only 13 of the 59,972 route slots
+// TransLoc left empty. It went on 2026-12-01.
 //
 // GetStopArrivalTimes as the JagLine relay answered it on 2026-10-30 (the
 // sample is on #549, trimmed in test/fixtures/transloc-stop-arrival-times.json):
 // one row per route stop with a bus coming, with RouteId and RouteStopId (the
 // stops feed's RouteStopID) and a Times list of one entry per bus, carrying
 // Seconds, EstimateTime, IsArriving, IsDeparted and VehicleId. With no bus
-// running it answers []. An answer it cannot read leaves every route to the
-// position estimate.
+// running it answers []. The router treats an answer whose times it cannot
+// read as a failed call (unreadTimes).
 
 import { isoSeconds } from './campusTime.mjs'
-import { positionArrivals } from './transitEta.mjs'
 
 export const MAX_PER_ROUTE = 2
 export const MAX_ARRIVALS = 8
@@ -81,30 +86,22 @@ export function unreadTimes(payload, parsed) {
  *     arrivals: [{ routeId, routeNum, routeName, color, at, source, vehicleId }] }
  *
  * `estimates` are parseStopArrivalTimes rows (an empty list when TransLoc
- * gave none), `vehicles` GetMapVehiclePoints rows; a route at the place with
- * no estimate from TransLoc gets the position-based ones instead. Sorted by
- * `at`, at most MAX_PER_ROUTE per route and MAX_ARRIVALS in all; `at` and
- * `fetchedAt` are ISO 8601 to the second. `vehicleId` is the bus, the vehicles
- * feed's VehicleID (TransLoc's estimates name it too), or null when neither
- * did. A place with no bus coming answers `arrivals: []`.
+ * gave none); a route at the place with no estimate from TransLoc has no
+ * arrivals. Sorted by `at`, at most MAX_PER_ROUTE per route and MAX_ARRIVALS
+ * in all; `at` and `fetchedAt` are ISO 8601 to the second. `source` is always
+ * 'transloc', kept because the app's widget and Siri read it. `vehicleId` is
+ * the bus TransLoc's estimate names (the vehicles feed's VehicleID), or null
+ * when it named none. A place with no bus coming answers `arrivals: []`.
  */
-export function buildArrivals({ place, index, estimates, vehicles, now }) {
+export function buildArrivals({ place, index, estimates, now }) {
   const placeStops = new Set(place.stops.map((stop) => stop.routeStopId))
   const canonical = (rawRouteId) => index.routeTable.get(Number(rawRouteId))?.routeId ?? null
   const candidates = []
   for (const route of place.routes) {
-    const fromTransloc = estimates
-      .filter((e) => placeStops.has(e.routeStopId) && canonical(e.routeId) === route.routeId)
-      .map((e) => ({ route, at: e.at, source: 'transloc', vehicleId: e.vehicleId }))
-    if (fromTransloc.length) {
-      candidates.push(...fromTransloc)
-      continue
-    }
-    const routeStops = index.routeStops.get(route.routeId) ?? []
-    const targetIndexes = routeStops.flatMap((stop, i) => (stop.placeKey === place.key ? [i] : []))
-    const onRoute = vehicles.filter((vehicle) => canonical(vehicle?.RouteID) === route.routeId)
-    for (const arrival of positionArrivals({ routeStops, targetIndexes, vehicles: onRoute, now })) {
-      candidates.push({ route, at: arrival.at, source: 'position', vehicleId: arrival.vehicleId })
+    for (const e of estimates) {
+      if (placeStops.has(e.routeStopId) && canonical(e.routeId) === route.routeId) {
+        candidates.push({ route, at: e.at, source: 'transloc', vehicleId: e.vehicleId })
+      }
     }
   }
 

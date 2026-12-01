@@ -1,19 +1,21 @@
-// The position-based arrival estimate (issue #549, from #44's re-plan): the
-// stops between a bus and a stop on its route, times two minutes. Ported from
-// the website's describeBusEta and findStopIndex (boilerindy-react's
-// pages/Home.tsx), which count the same way for the dashboard's bus tile.
-// It is the fallback for a route TransLoc gives no estimate for, and the
-// arrivals answer marks it with `source: 'position'`. Pure.
+// Where a bus is on its route (issue #549, from #44's re-plan): the stop it
+// counts as at. The website's Home imports findStopIndex for its bus rows'
+// stop count ("3 stops from you"), and src/transitPlaces.mjs haversineMeters.
+// Pure.
 //
-// One change from the website: where a route passes the same spot twice, as
-// at 404 Lot, whose inbound and outbound stops are 13 m apart, the nearest
-// stop can be the wrong pass of the loop (on 2026-10-30 a Yellow bus arriving
-// at 404 Lot-Inbound was counted from 404 Lot-Outbound, 18 minutes from
-// Michigan and Blackford where TransLoc said 5). A moving bus's heading picks
-// the pass there; a stopped bus reports heading 0, so it keeps the nearest.
+// This module also held the position-based arrival estimate, the stops
+// between a bus and a place times two minutes, which the arrivals read served
+// for a route TransLoc gave no time for. #549's shadow week measured it, and
+// it went on 2026-12-01 (src/transitArrivals.mjs says why).
+//
+// Where a route passes the same spot twice, as at 404 Lot, whose inbound and
+// outbound stops are 13 m apart, the nearest stop can be the wrong pass of
+// the loop (on 2026-10-30 a Yellow bus arriving at 404 Lot-Inbound was counted
+// from 404 Lot-Outbound, 9 stops from Michigan and Blackford instead of 3). A
+// moving bus's heading picks the pass there; a stopped bus reports heading 0,
+// so it keeps the nearest.
 
-export const AVG_STOP_MINUTES = 2
-/** A bus counts as at a stop of its route within this distance, else it is between stops and gets no estimate. */
+/** A bus counts as at a stop of its route within this distance, else it is between stops. */
 export const STOP_MATCH_METERS = 300
 /** A route's stops this close to its nearest one are the same spot served on another pass. */
 export const PAIRED_STOP_METERS = 60
@@ -85,39 +87,4 @@ export function findStopIndex(routeStops, lat, lon, heading = null) {
     }
   }
   return pick
-}
-
-/**
- * Stops from the bus to the nearest of `targetIndexes` ahead of it on a loop
- * route: the bus is at the stop findStopIndex places it at (the nearest, or
- * the pass its heading points along), travels in route order and wraps
- * around, so a target just behind it is almost a whole loop away. Null when
- * the bus is not near any stop of the route or there is no target.
- */
-export function stopsAway(routeStops, lat, lon, targetIndexes, heading = null) {
-  if (!routeStops.length || !targetIndexes.length || !Number.isFinite(lat) || !Number.isFinite(lon)) return null
-  const busIdx = findStopIndex(routeStops, lat, lon, heading)
-  if (busIdx === -1) return null
-  const n = routeStops.length
-  return Math.min(...targetIndexes.map((target) => (target - busIdx + n) % n))
-}
-
-/**
- * The position-based arrivals at a place on one route, soonest first: one per
- * bus on the route that is near a stop of it, `at` = `now` + stopsAway x
- * AVG_STOP_MINUTES (a bus at the place's stop arrives now). `vehicles` are
- * TransLoc vehicle rows already matched to the route; a row TransLoc flags
- * off its route is skipped. A moving bus's Heading breaks the tie between
- * two passes of one spot (findStopIndex).
- */
-export function positionArrivals({ routeStops, targetIndexes, vehicles, now }) {
-  const out = []
-  for (const vehicle of vehicles) {
-    if (vehicle?.IsOnRoute === false) continue
-    const heading = Number(vehicle?.GroundSpeed) > 0 && vehicle?.Heading != null ? Number(vehicle.Heading) : null
-    const stops = stopsAway(routeStops, Number(vehicle?.Latitude), Number(vehicle?.Longitude), targetIndexes, heading)
-    if (stops == null) continue
-    out.push({ at: now + stops * AVG_STOP_MINUTES * 60 * 1000, stopsAway: stops, vehicleId: vehicle?.VehicleID ?? null })
-  }
-  return out.sort((a, b) => a.at - b.at)
 }

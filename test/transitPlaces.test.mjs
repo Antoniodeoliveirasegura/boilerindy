@@ -141,7 +141,7 @@ test('each route at a place carries the hours of its printed number, and an unna
   assert.deepEqual(places[0].routes, [{ routeId: 999, routeNum: null, routeName: null, color: null, hours: null }])
 })
 
-test('each route keeps its stops in feed order with their places, for the position estimate', () => {
+test('each route keeps its stops in feed order with their places', () => {
   const { routeStops } = buildTransitIndex(STOPS, ROUTES)
   const crimson = routeStops.get(31)
   assert.deepEqual(crimson.map((s) => s.placeKey), [
