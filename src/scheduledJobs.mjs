@@ -27,21 +27,21 @@
 // (Supabase Auth) and photo uploads (Supabase Storage) still reach Supabase's
 // database, and Supabase pauses a Free plan project that shows too little
 // database activity over a week. A quiet week, such as the winter break, would
-// leave sign-in down until someone restored the project. So every day at 05:23
-// UTC the server asks Supabase Auth for the first page of users, one user
-// long: GoTrue reads it from auth.users. It goes through Auth because
-// supabase-js sends Auth to SUPABASE_URL whatever DATA_API_URL says
-// (src/dataApi.mjs), while Supabase's own Data API (/rest/v1/) is to be
-// switched off.
+// leave sign-in down until someone restored the project. So every 6 hours, at
+// 05:23, 11:23, 17:23 and 23:23 UTC, the server asks Supabase Auth for the
+// first page of users, one user long: GoTrue reads it from auth.users. Four a
+// day rather than one, as Supabase's page on pausing speaks of a handful of
+// requests each day. It goes through Auth because supabase-js sends Auth to
+// SUPABASE_URL whatever DATA_API_URL says (src/dataApi.mjs), while Supabase's
+// own Data API (/rest/v1/) is to be switched off.
 
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
-const DAY_MS = 24 * HOUR_MS
 
 // A slot comes every `everyMs` from the Unix epoch, `atMs` past it.
 export const RESYNC_SLOT = Object.freeze({ everyMs: HOUR_MS, atMs: 17 * MINUTE_MS }) // '17 * * * *'
 export const INGEST_SLOT = Object.freeze({ everyMs: 6 * HOUR_MS, atMs: 41 * MINUTE_MS }) // '41 */6 * * *'
-export const KEEP_ALIVE_SLOT = Object.freeze({ everyMs: DAY_MS, atMs: 5 * HOUR_MS + 23 * MINUTE_MS }) // '23 5 * * *'
+export const KEEP_ALIVE_SLOT = Object.freeze({ everyMs: 6 * HOUR_MS, atMs: 5 * HOUR_MS + 23 * MINUTE_MS }) // '23 5,11,17,23 * * *'
 
 export const RESYNC_LABEL = '[resync] in-process run'
 export const INGEST_LABEL = '[campus-events] in-process run'
@@ -177,7 +177,7 @@ export function startScheduledJobs({ runResync, runIngest, supabase, log = conso
   log.log(
     `[scheduled-jobs] in-process re-sync, ingest and keep-alive on: the source re-sync at minute 17 of every hour, next ${clockUtc(resync.first)} UTC; ` +
       `the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next ${clockUtc(ingest.first)} UTC; ` +
-      'the Supabase Auth keep-alive at 05:23 UTC every day',
+      `the Supabase Auth keep-alive at 05:23, 11:23, 17:23 and 23:23 UTC, next ${clockUtc(keepAlive.first)} UTC`,
   )
   return () => {
     resync.stop()

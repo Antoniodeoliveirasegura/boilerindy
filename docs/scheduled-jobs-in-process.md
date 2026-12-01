@@ -8,8 +8,8 @@ the push ticks do behind `PUSH_TICKS_IN_PROCESS`
 ([push-notifications.md](push-notifications.md#running-the-ticks-in-the-api-process)).
 Once both switches are on and their jobs paused, pg_cron only runs SQL inside
 the database and no running job carries `PUSH_CRON_SECRET`. The same switch
-runs a daily Supabase Auth call that keeps the Supabase project from being
-paused for inactivity ([the Supabase keep-alive](#the-supabase-keep-alive)).
+runs a Supabase Auth call every 6 hours that keeps the Supabase project from
+being paused for inactivity ([the Supabase keep-alive](#the-supabase-keep-alive)).
 
 ## What runs when
 
@@ -17,7 +17,7 @@ paused for inactivity ([the Supabase keep-alive](#the-supabase-keep-alive)).
 |---|---|---|---|
 | Calendar re-sync | `boilerindy-source-resync` (32), job 3 in production | minute 17 of every hour (`17 * * * *`) | `POST /api/internal/sources/resync` |
 | Campus events ingest | `boilerindy-campus-events-ingest` (44), job 4 in production | 00:41, 06:41, 12:41 and 18:41 (`41 */6 * * *`) | `POST /api/internal/campus-events/ingest` |
-| Supabase keep-alive | none | 05:23 every day (`23 5 * * *`) | none: one Supabase Auth read, `auth.admin.listUsers` |
+| Supabase keep-alive | none | 05:23, 11:23, 17:23 and 23:23 (`23 5,11,17,23 * * *`) | none: one Supabase Auth read, `auth.admin.listUsers` |
 
 With the switch on, the server starts all three once it is listening
 (`startScheduledJobs` in `src/scheduledJobs.mjs`, on the runners
@@ -29,7 +29,7 @@ back by up to 6 hours. The timers need no `PUSH_CRON_SECRET`, and the server
 logs one line when they start:
 
 ```text
-[scheduled-jobs] in-process re-sync, ingest and keep-alive on: the source re-sync at minute 17 of every hour, next 11:17 UTC; the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next 12:41 UTC; the Supabase Auth keep-alive at 05:23 UTC every day
+[scheduled-jobs] in-process re-sync, ingest and keep-alive on: the source re-sync at minute 17 of every hour, next 11:17 UTC; the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next 12:41 UTC; the Supabase Auth keep-alive at 05:23, 11:23, 17:23 and 23:23 UTC, next 11:23 UTC
 ```
 
 Why:
@@ -93,10 +93,11 @@ Free plan project that shows too little database activity over 7 days
 A quiet week, such as the winter break, would leave sign-in down until someone
 resumed the project from the Supabase dashboard.
 
-So every day at 05:23 UTC the server asks Supabase Auth for the first page of
-users, one user long (`auth.admin.listUsers({ page: 1, perPage: 1 })`), which
-Auth reads from `auth.users` in Supabase's database. It logs one line, how long
-Auth took or the error's message, and nothing of the user it read:
+So every 6 hours, at 05:23, 11:23, 17:23 and 23:23 UTC, the server asks
+Supabase Auth for the first page of users, one user long
+(`auth.admin.listUsers({ page: 1, perPage: 1 })`), which Auth reads from
+`auth.users` in Supabase's database. It logs one line each time, how long Auth
+took or the error's message, and nothing of the user it read:
 
 ```text
 [keep-alive] Supabase Auth answered in 184 ms
@@ -106,17 +107,18 @@ Auth took or the error's message, and nothing of the user it read:
 - It goes through Auth, which supabase-js sends to `SUPABASE_URL` whatever
   `DATA_API_URL` says ([data-api.md](data-api.md)), and not through Supabase's
   Data API (`/rest/v1/`), so it keeps working once that is switched off.
-- A failure is an error line, so Sentry gets it too, and the next day's call
-  runs as usual.
+- A failure is an error line, so Sentry gets it too, and the next slot runs
+  as usual.
 - It needs no variable of its own and no pg_cron job: `SCHEDULED_JOBS_IN_PROCESS`
   on is enough.
 
 Supabase promises no number. Its page says that a handful of requests each
-day typically keeps a project awake, with no guarantee, and it does not say
-whether Auth's own reads of its tables count. Supabase emails the owner about
-a week before it pauses a project. If that email comes, open the project in
-the Supabase dashboard, which counts as activity, and run the keep-alive more
-often (`KEEP_ALIVE_SLOT` in `src/scheduledJobs.mjs`). A paused project can be
+day typically keeps a project awake, with no guarantee, which is why the call
+runs four times a day rather than once, and it does not say whether Auth's own
+reads of its tables count. Supabase emails the owner about a week before it
+pauses a project. If that email comes, open the project in the Supabase
+dashboard, which counts as activity, and run the keep-alive more often
+(`KEEP_ALIVE_SLOT` in `src/scheduledJobs.mjs`). A paused project can be
 resumed from the dashboard for up to a year.
 
 ## Checking it
@@ -134,9 +136,9 @@ resumed from the dashboard for up to a year.
   `[resync] in-process run` or `[campus-events] in-process run`, rather than
   the route. A run skipped because the last one, or a call from the route,
   was still going logs a line saying so.
-- The keep-alive logs `[keep-alive] Supabase Auth answered in N ms` once a
-  day at 05:23 UTC, or its `failed:` line. A day with neither means the
-  process was asleep or restarting at that minute.
+- The keep-alive logs `[keep-alive] Supabase Auth answered in N ms` at
+  05:23, 11:23, 17:23 and 23:23 UTC, or its `failed:` line. A slot with
+  neither means the process was asleep or restarting at that minute.
 - In the database, `select max(last_synced_at) from linked_sources;` moves
   through the day while feeds come due (each one 6 hours after its last
   sync), and `select max(last_seen_at) from campus_events;` moves at each
@@ -154,8 +156,8 @@ and visits to it in the Supabase dashboard.
 ## Limits
 
 - A slot the process misses (asleep, or restarting through a deploy at :17,
-  :41 or 05:23) is not made up; the next slot runs. For the keep-alive that is
-  the next day's.
+  :41 or :23) is not made up; the next slot runs. For the keep-alive that is
+  6 hours later.
 - A run still going when its next slot comes is skipped, not stacked.
 - Each job's lock is per process. A second instance of the server would run
   each job twice, and two ingests at once could sweep each other's rows, so

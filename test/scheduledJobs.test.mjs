@@ -24,7 +24,6 @@ import {
 const at = (iso) => Date.parse(iso)
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
-const DAY = 24 * HOUR
 
 // The one user Auth hands back: nothing of it may reach a log line.
 const STUDENT = { id: '11111111-1111-4111-8111-111111111111', email: 'student@purdue.edu', aud: 'authenticated' }
@@ -135,36 +134,36 @@ test('the slots are the pg_cron ones, in UTC: minute 17 of every hour, and 00:41
   ])
 })
 
-test('the keep-alive slot is 05:23 UTC every day, so no day of the winter break goes without one', () => {
-  assert.deepEqual(KEEP_ALIVE_SLOT, { everyMs: DAY, atMs: 5 * HOUR + 23 * MINUTE })
+test('the keep-alive slots are 05:23, 11:23, 17:23 and 23:23 UTC, four on every day of the winter break', () => {
+  assert.deepEqual(KEEP_ALIVE_SLOT, { everyMs: 6 * HOUR, atMs: 5 * HOUR + 23 * MINUTE })
   for (const [now, next] of [
     ['2026-12-01T05:22:59.999Z', '2026-12-01T05:23:00.000Z'],
-    // On the slot itself the next one is a day out, never now.
-    ['2026-12-01T05:23:00.000Z', '2026-12-02T05:23:00.000Z'],
-    ['2026-12-01T20:00:00.000Z', '2026-12-02T05:23:00.000Z'],
+    // On the slot itself the next one is 6 hours out, never now.
+    ['2026-12-01T05:23:00.000Z', '2026-12-01T11:23:00.000Z'],
+    ['2026-12-01T20:00:00.000Z', '2026-12-01T23:23:00.000Z'],
     ['2026-12-31T23:59:00.000Z', '2027-01-01T05:23:00.000Z'],
   ]) {
     assert.equal(new Date(nextSlotAfter(at(now), KEEP_ALIVE_SLOT)).toISOString(), next, now)
   }
-  // Dec 18 to Jan 10, the winter break and the day before it: a slot every day.
+  // Dec 18 to Jan 10, the winter break and the day before it.
   const slots = []
   for (let ms = nextSlotAfter(at('2026-12-18T00:00:00.000Z'), KEEP_ALIVE_SLOT); ms < at('2027-01-11T00:00:00.000Z'); ms = nextSlotAfter(ms, KEEP_ALIVE_SLOT)) {
     slots.push(new Date(ms).toISOString())
   }
-  assert.equal(slots.length, 24)
+  assert.equal(slots.length, 24 * 4)
   assert.equal(slots[0], '2026-12-18T05:23:00.000Z')
-  assert.equal(slots.at(-1), '2027-01-10T05:23:00.000Z')
-  assert.ok(slots.every((iso) => iso.endsWith('T05:23:00.000Z')))
+  assert.equal(slots.at(-1), '2027-01-10T23:23:00.000Z')
+  assert.deepEqual([...new Set(slots.map((iso) => iso.slice(11)))], ['05:23:00.000Z', '11:23:00.000Z', '17:23:00.000Z', '23:23:00.000Z'])
 })
 
 test('the timers wait for the next slot, never hold the process open, and one line says what runs when', () => {
   const { timers, lines, authCalls } = started('2026-11-30T10:20:00.000Z')
-  assert.deepEqual(timers.map((t) => t.ms), [57 * MINUTE, 2 * HOUR + 21 * MINUTE, 19 * HOUR + 3 * MINUTE])
+  assert.deepEqual(timers.map((t) => t.ms), [57 * MINUTE, 2 * HOUR + 21 * MINUTE, HOUR + 3 * MINUTE])
   assert.ok(timers.every((t) => t.unrefed), 'the timers never hold the process open')
   assert.deepEqual(lines.log, [
     '[scheduled-jobs] in-process re-sync, ingest and keep-alive on: the source re-sync at minute 17 of every hour, next 11:17 UTC; ' +
       'the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next 12:41 UTC; ' +
-      'the Supabase Auth keep-alive at 05:23 UTC every day',
+      'the Supabase Auth keep-alive at 05:23, 11:23, 17:23 and 23:23 UTC, next 11:23 UTC',
   ])
   assert.deepEqual(lines.error, [])
   assert.deepEqual(authCalls, [], 'starting calls nothing; the first keep-alive waits for its slot')
@@ -308,15 +307,15 @@ test('every re-sync from the timer leaves a line: a quiet hour and a run the rou
   assert.deepEqual(jobs.lines.error, [])
 })
 
-test('at 05:23 UTC the keep-alive reads one user through Supabase Auth, logs how long Auth took and nothing of the user, then waits a day', async () => {
+test('at its slot the keep-alive reads one user through Supabase Auth, logs how long Auth took and nothing of the user, then waits 6 hours', async () => {
   const jobs = started('2026-12-01T10:20:00.000Z', { authMs: 182 })
-  jobs.clock.set('2026-12-02T05:23:00.000Z')
+  jobs.clock.set('2026-12-01T11:23:00.000Z')
   jobs.keepAlive.fire()
   await settle()
   assert.deepEqual(jobs.authCalls, [{ page: 1, perPage: 1 }])
   assert.deepEqual(jobs.lines.log.slice(1), ['[keep-alive] Supabase Auth answered in 182 ms'])
   assert.deepEqual(jobs.lines.error, [])
-  assert.deepEqual(jobs.keepAlive.armed().map((t) => t.ms), [DAY], 'the next one at 05:23 tomorrow')
+  assert.deepEqual(jobs.keepAlive.armed().map((t) => t.ms), [6 * HOUR], 'the next one at 17:23')
   const logged = JSON.stringify(jobs.lines)
   for (const value of [STUDENT.id, STUDENT.email]) assert.ok(!logged.includes(value), `no log line carries ${value}`)
   // The re-sync and the ingest keep their own slots.
@@ -325,7 +324,7 @@ test('at 05:23 UTC the keep-alive reads one user through Supabase Auth, logs how
   assert.equal(KEEP_ALIVE_LABEL, '[keep-alive] Supabase Auth')
 })
 
-test('a keep-alive that Supabase Auth refuses, or that never reaches it, logs the reason as an error, and the next day runs as usual', async () => {
+test('a keep-alive that Supabase Auth refuses, or that never reaches it, logs the reason as an error, and the next slot runs as usual', async () => {
   const answers = [
     async () => ({ data: { users: [] }, error: new AuthApiError('Invalid API key', 401, undefined) }),
     async () => ({ data: { users: [] }, error: new AuthRetryableFetchError('fetch failed', 0) }),
@@ -337,12 +336,12 @@ test('a keep-alive that Supabase Auth refuses, or that never reaches it, logs th
     oneUser,
   ]
   const jobs = started('2026-12-01T10:20:00.000Z', { answer: () => answers.shift()(), authMs: 40 })
-  for (const day of ['02', '03', '04', '05', '06']) {
-    jobs.clock.set(`2026-12-${day}T05:23:00.000Z`)
+  for (const slot of ['2026-12-01T11:23', '2026-12-01T17:23', '2026-12-01T23:23', '2026-12-02T05:23', '2026-12-02T11:23']) {
+    jobs.clock.set(`${slot}:00.000Z`)
     jobs.keepAlive.fire()
     await settle()
   }
-  assert.equal(jobs.authCalls.length, 5, 'every day has its turn, after a failure too')
+  assert.equal(jobs.authCalls.length, 5, 'every slot has its turn, after a failure too')
   assert.deepEqual(jobs.lines.error, [
     '[keep-alive] Supabase Auth failed: Invalid API key (HTTP 401)',
     '[keep-alive] Supabase Auth failed: fetch failed',
@@ -350,7 +349,7 @@ test('a keep-alive that Supabase Auth refuses, or that never reaches it, logs th
     '[keep-alive] Supabase Auth failed: Unexpected end of JSON input',
   ])
   assert.deepEqual(jobs.lines.log.slice(1), ['[keep-alive] Supabase Auth answered in 40 ms'])
-  assert.deepEqual(jobs.keepAlive.armed().map((t) => t.ms), [DAY])
+  assert.deepEqual(jobs.keepAlive.armed().map((t) => t.ms), [6 * HOUR])
 })
 
 test('the keep-alive goes to Supabase Auth with the service role key, never to the data API, which has only the tables', async () => {

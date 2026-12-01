@@ -1240,8 +1240,8 @@ app.listen(port, host, async (err) => {
   if (envSwitch('PUSH_TICKS_IN_PROCESS')) startPushTicks({ ticks: pushRouter.pushTicks })
   // The source re-sync and the campus events ingest on this process's own
   // timers, at their pg_cron slots, instead of pg_cron's POSTs through pg_net,
-  // and the daily Supabase Auth call that keeps the Free project from pausing
-  // (src/scheduledJobs.mjs). Off by default; once it is on and the log shows
+  // and the Supabase Auth call every 6 hours that keeps the Free project from
+  // pausing (src/scheduledJobs.mjs). Off by default; once it is on and the log shows
   // the line, pause the two pg_cron jobs (docs/scheduled-jobs-in-process.md).
   if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, supabase })
 })
