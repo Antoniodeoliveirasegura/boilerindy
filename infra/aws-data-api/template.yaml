@@ -1,0 +1,666 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  BoilerIndy data API: PostgreSQL 17 on Amazon RDS, private, behind PostgREST
+  and Caddy on one EC2 instance at https://<DomainName>/rest/v1/. Sign-in and
+  photos stay on Supabase. Runbook: docs/aws-data-api.md.
+
+# Holds no secret. The RDS master password is RDS-managed in Secrets Manager;
+# PostgREST's JWT secret and the authenticator role's password are SecureString
+# parameters under ParameterPath, made once by create-secrets.sh before the
+# first deploy, and the instance reads them each time PostgREST starts.
+
+Parameters:
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: Zone for the instance and the database. One zone, so no cross-zone traffic.
+  SecondAvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: A second zone, only because an RDS subnet group needs two. Nothing runs there.
+  AlarmEmail:
+    Type: String
+    Description: Address the CloudWatch alarms are emailed to. Confirm the SNS email once.
+    AllowedPattern: '^[^@\s]+@[^@\s]+$'
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      Amazon Linux 2023 x86_64 AMI. deploy.sh passes the newest one at the first
+      deploy; later deploys keep it, since a new AMI would replace the instance.
+  DomainName:
+    Type: String
+    Default: data.boilerindy.app
+  InstanceType:
+    Type: String
+    Default: t3a.nano
+    Description: >-
+      x86_64, because PostgREST's 14.x line (the major Supabase runs) ships its
+      static Linux build for x86-64 only.
+  DbInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+  DbMaxRows:
+    Type: Number
+    Default: 1000
+    Description: PostgREST db-max-rows, set to Supabase's Data API "Max rows".
+  DeletionProtection:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      RDS deletion protection. data-api.sh passes false for the first create,
+      so a failed create can roll back, and the runbook turns it on after.
+  ParameterPath:
+    Type: String
+    Default: /boilerindy/data-api
+    AllowedPattern: '^/[A-Za-z0-9/_-]+[A-Za-z0-9_-]$'
+
+Resources:
+  # Network: one public subnet for the instance, two private subnets (no route
+  # to the internet) for the database.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.40.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.0.0/24
+      AvailabilityZone: !Ref AvailabilityZone
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api-public
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api-public
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  # The two database subnets keep the VPC's main route table, which has only
+  # the local route.
+  DatabaseSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.10.0/24
+      AvailabilityZone: !Ref AvailabilityZone
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api-db-a
+
+  DatabaseSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.11.0/24
+      AvailabilityZone: !Ref SecondAvailabilityZone
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api-db-b
+
+  DatabaseSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: BoilerIndy data API database, private subnets only
+      SubnetIds:
+        - !Ref DatabaseSubnetA
+        - !Ref DatabaseSubnetB
+
+  ApiSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: BoilerIndy data API, HTTPS from anywhere, HTTP for the ACME challenge only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS to Caddy
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: ACME HTTP challenge (LetsEncrypt) and the redirect to HTTPS
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api
+
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: BoilerIndy database, Postgres from the data API instance only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref ApiSecurityGroup
+          Description: Postgres from the data API instance (PostgREST, and the Session Manager tunnel)
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+          Description: No outbound traffic
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api-db
+
+  # Database. The parameter group is attached at creation, so pg_cron is
+  # loaded from the first boot and needs no extra reboot.
+  DatabaseParameterGroup:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Family: postgres17
+      Description: BoilerIndy data API, pg_cron loaded and TLS required
+      Parameters:
+        shared_preload_libraries: pg_stat_statements,pg_cron
+        rds.force_ssl: '1'
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: boilerindy-data
+      Engine: postgres
+      EngineVersion: '17'
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: '20'
+      MaxAllocatedStorage: 50
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: false
+      AvailabilityZone: !Ref AvailabilityZone
+      PubliclyAccessible: false
+      DBSubnetGroupName: !Ref DatabaseSubnetGroup
+      VPCSecurityGroups:
+        - !Ref DatabaseSecurityGroup
+      DBParameterGroupName: !Ref DatabaseParameterGroup
+      MasterUsername: postgres
+      ManageMasterUserPassword: true
+      BackupRetentionPeriod: 7
+      PreferredBackupWindow: '08:00-08:30'
+      PreferredMaintenanceWindow: 'sun:09:00-sun:09:30'
+      AutoMinorVersionUpgrade: true
+      DeletionProtection: !Ref DeletionProtection
+      CopyTagsToSnapshot: true
+      EnablePerformanceInsights: false
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api
+
+  # Read by the instance when PostgREST starts, so the instance does not wait
+  # for the database to exist before it boots.
+  DatabaseHostParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '${ParameterPath}/db-host'
+      Type: String
+      Value: !GetAtt Database.Endpoint.Address
+      Description: The RDS endpoint PostgREST connects to
+
+  # The instance: administered through Session Manager, no SSH port.
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore'
+      Policies:
+        - PolicyName: postgrest-settings
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPath}/db-host'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPath}/jwt-secret'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPath}/authenticator-password'
+        - PolicyName: signal-first-boot
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: cloudformation:SignalResource
+                Resource: !Ref AWS::StackId
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref InstanceRole
+
+  # The Elastic IP sits on a network interface made before the instance, so
+  # the instance has its public address from the first second of its boot.
+  ApiNetworkInterface:
+    Type: AWS::EC2::NetworkInterface
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      GroupSet:
+        - !Ref ApiSecurityGroup
+      Description: BoilerIndy data API
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api
+
+  ApiAddress:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api
+
+  ApiAddressAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ApiAddress.AllocationId
+      NetworkInterfaceId: !Ref ApiNetworkInterface
+
+  ApiInstance:
+    Type: AWS::EC2::Instance
+    DependsOn:
+      - ApiAddressAssociation
+      - PublicRoute
+      - PublicSubnetRouteTable
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT25M
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      NetworkInterfaces:
+        - NetworkInterfaceId: !Ref ApiNetworkInterface
+          DeviceIndex: '0'
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 8
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: boilerindy-data-api
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # First boot only (cloud-init). Installs PostgREST and Caddy, turns on
+          # automatic security updates, and signals CloudFormation. Holds no
+          # secret: PostgREST reads its settings from Parameter Store at start.
+          set -euo pipefail
+          exec >>/var/log/boilerindy-first-boot.log 2>&1
+
+          imds() {
+            local token
+            token=$(curl -sf -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+            curl -sf -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.254/latest/meta-data/$1"
+          }
+          INSTANCE_ID=$(imds instance-id)
+          signal() {
+            aws cloudformation signal-resource --region ${AWS::Region} --stack-name ${AWS::StackName} \
+              --logical-resource-id ApiInstance --unique-id "$INSTANCE_ID" --status "$1"
+          }
+          trap 'signal FAILURE' ERR
+
+          # Half a GB of memory: a swap file keeps dnf from running out of it.
+          if [ ! -f /swapfile ]; then
+            dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
+            chmod 600 /swapfile
+            mkswap /swapfile
+            swapon /swapfile
+            echo '/swapfile none swap defaults 0 0' >> /etc/fstab
+          fi
+
+          # Security updates every day, from the newest Amazon Linux release (an
+          # AL2023 AMI is otherwise locked to the repository version it shipped
+          # with, and dnf-automatic would find nothing new).
+          grep -q '^releasever=' /etc/dnf/dnf.conf || echo 'releasever=latest' >> /etc/dnf/dnf.conf
+          dnf -y install dnf-automatic
+          sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
+                 -e 's/^apply_updates *=.*/apply_updates = yes/' /etc/dnf/automatic.conf
+          systemctl enable --now dnf-automatic.timer
+
+          # PostgREST 14.18, the static x86-64 build, checked against its digest.
+          PGRST_VERSION=v14.18
+          PGRST_SHA256=98de1c0be7787aea5f5e11a25f303ea0077634d6fc1000b687bfa825fd27d299
+          mkdir -p /tmp/postgrest
+          curl -fsSL --retry 5 -o /tmp/postgrest.tar.xz \
+            "https://github.com/PostgREST/postgrest/releases/download/$PGRST_VERSION/postgrest-$PGRST_VERSION-linux-static-x86-64.tar.xz"
+          echo "$PGRST_SHA256  /tmp/postgrest.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/postgrest.tar.xz -C /tmp/postgrest
+          install -m 755 "$(find /tmp/postgrest -type f -name postgrest | head -n 1)" /usr/local/bin/postgrest
+          id postgrest >/dev/null 2>&1 || useradd --system --no-create-home --shell /sbin/nologin postgrest
+
+          mkdir -p /etc/postgrest
+          cat > /etc/postgrest/postgrest.conf <<'CONF'
+          # The database URI and the JWT secret come from the environment
+          # (PGRST_DB_URI, PGRST_JWT_SECRET), written by postgrest-env at start.
+          # No db-anon-role: a request without the service key answers 401.
+          db-schemas = "public"
+          db-extra-search-path = "public, extensions"
+          db-pool = 10
+          openapi-mode = "disabled"
+          server-host = "127.0.0.1"
+          server-port = 3000
+          admin-server-port = 3001
+          log-level = "error"
+          CONF
+          echo 'db-max-rows = ${DbMaxRows}' >> /etc/postgrest/postgrest.conf
+
+          cat > /usr/local/sbin/postgrest-env <<'SCRIPT'
+          #!/bin/bash
+          # Writes PostgREST's database URI and JWT secret from Parameter Store
+          # to a root-only environment file. Prints nothing secret.
+          set -euo pipefail
+          umask 077
+          mkdir -p /run/postgrest
+          aws ssm get-parameters --region ${AWS::Region} --with-decryption \
+            --names ${ParameterPath}/db-host ${ParameterPath}/authenticator-password ${ParameterPath}/jwt-secret \
+            --query 'Parameters[].[Name,Value]' --output text > /run/postgrest/values
+          value() { awk -F '\t' -v n="${ParameterPath}/$1" '$1 == n { print $2 }' /run/postgrest/values; }
+          host=$(value db-host)
+          password=$(value authenticator-password)
+          secret=$(value jwt-secret)
+          rm -f /run/postgrest/values
+          if [ -z "$host" ] || [ -z "$password" ] || [ -z "$secret" ]; then
+            echo "postgrest-env: a parameter under ${ParameterPath} is missing" >&2
+            exit 1
+          fi
+          printf 'PGRST_DB_URI=postgres://authenticator:%s@%s:5432/postgres?sslmode=require\nPGRST_JWT_SECRET=%s\n' \
+            "$password" "$host" "$secret" > /run/postgrest/env.new
+          mv /run/postgrest/env.new /run/postgrest/env
+          SCRIPT
+          chmod 700 /usr/local/sbin/postgrest-env
+
+          cat > /etc/systemd/system/postgrest.service <<'UNIT'
+          [Unit]
+          Description=PostgREST, the BoilerIndy data API
+          Wants=network-online.target
+          After=network-online.target
+          StartLimitIntervalSec=0
+
+          [Service]
+          User=postgrest
+          Group=postgrest
+          ExecStartPre=+/usr/local/sbin/postgrest-env
+          EnvironmentFile=-/run/postgrest/env
+          ExecStart=/usr/local/bin/postgrest /etc/postgrest/postgrest.conf
+          Restart=always
+          RestartSec=10
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+          PrivateDevices=true
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+
+          # Caddy 2.11.9, checked against its digest. HTTPS for DomainName, with
+          # /rest/v1/ passed to PostgREST and everything else answering 404.
+          CADDY_VERSION=2.11.9
+          CADDY_SHA256=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
+          mkdir -p /tmp/caddy
+          curl -fsSL --retry 5 -o /tmp/caddy.tar.gz \
+            "https://github.com/caddyserver/caddy/releases/download/v$CADDY_VERSION/caddy_$CADDY_VERSION""_linux_amd64.tar.gz"
+          echo "$CADDY_SHA256  /tmp/caddy.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/caddy.tar.gz -C /tmp/caddy caddy
+          install -m 755 /tmp/caddy/caddy /usr/local/bin/caddy
+          id caddy >/dev/null 2>&1 || useradd --system --home-dir /var/lib/caddy --create-home --shell /sbin/nologin caddy
+
+          mkdir -p /etc/caddy
+          cat > /etc/caddy/Caddyfile <<'CONF'
+          # No access log: supabase-js sends the service key in an apikey
+          # header, which Caddy would write to the log as is.
+          ${DomainName} {
+            encode zstd gzip
+            handle_path /rest/v1/* {
+              reverse_proxy 127.0.0.1:3000
+            }
+            handle {
+              respond 404
+            }
+          }
+          CONF
+
+          # Caddy waits until DomainName points here, so its first certificate
+          # request can pass rather than use up Let's Encrypt's failure allowance.
+          cat > /usr/local/sbin/wait-for-dns <<'SCRIPT'
+          #!/bin/bash
+          set -uo pipefail
+          token=$(curl -sf -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+          ip=$(curl -sf -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/public-ipv4)
+          until getent ahostsv4 "$1" | awk '{ print $1 }' | grep -qxF "$ip"; do
+            sleep 30
+          done
+          SCRIPT
+          chmod 755 /usr/local/sbin/wait-for-dns
+
+          cat > /etc/systemd/system/caddy.service <<'UNIT'
+          [Unit]
+          Description=Caddy, HTTPS for the BoilerIndy data API
+          Wants=network-online.target
+          After=network-online.target postgrest.service
+          StartLimitIntervalSec=0
+
+          [Service]
+          Type=notify
+          User=caddy
+          Group=caddy
+          ExecStartPre=/usr/local/sbin/wait-for-dns ${DomainName}
+          ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile
+          ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --force
+          TimeoutStartSec=infinity
+          TimeoutStopSec=5s
+          LimitNOFILE=1048576
+          PrivateTmp=true
+          ProtectSystem=full
+          AmbientCapabilities=CAP_NET_BIND_SERVICE
+          Restart=on-failure
+          RestartSec=10
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+
+          rm -rf /tmp/postgrest /tmp/postgrest.tar.xz /tmp/caddy /tmp/caddy.tar.gz
+          systemctl daemon-reload
+          # No waiting: PostgREST retries until the database and its
+          # authenticator role exist, and Caddy until the DNS record does.
+          systemctl enable --no-block --now postgrest.service caddy.service
+          signal SUCCESS
+
+  # Alarms, emailed through SNS. Ten standard alarms a month are free.
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: BoilerIndy data API
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail
+
+  DatabaseMemoryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: boilerindy-data-db-memory
+      AlarmDescription: The database's freeable memory stayed under 100 MiB for 15 minutes.
+      Namespace: AWS/RDS
+      MetricName: FreeableMemory
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Ref Database
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 104857600
+      ComparisonOperator: LessThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  DatabaseStorageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: boilerindy-data-db-storage
+      AlarmDescription: The database has under 2 GiB of free storage (autoscaling stops at 50 GB).
+      Namespace: AWS/RDS
+      MetricName: FreeStorageSpace
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Ref Database
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 2147483648
+      ComparisonOperator: LessThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  DatabaseCpuCreditAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: boilerindy-data-db-cpu-credits
+      AlarmDescription: The database's CPU credit balance stayed under 30 for 15 minutes; past zero, burst CPU is billed.
+      Namespace: AWS/RDS
+      MetricName: CPUCreditBalance
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Ref Database
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 30
+      ComparisonOperator: LessThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  DatabaseConnectionsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: boilerindy-data-db-connections
+      AlarmDescription: Over 50 database connections for 15 minutes (PostgREST pools 10).
+      Namespace: AWS/RDS
+      MetricName: DatabaseConnections
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Ref Database
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 50
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  ApiStatusCheckAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: boilerindy-data-api-status-check
+      AlarmDescription: The data API instance failed an EC2 status check for 3 minutes.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref ApiInstance
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  ApiCpuChargeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: boilerindy-data-api-cpu-charged
+      AlarmDescription: The data API instance was billed for burst CPU beyond its credits.
+      Namespace: AWS/EC2
+      MetricName: CPUSurplusCreditsCharged
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref ApiInstance
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+Outputs:
+  PublicIp:
+    Description: Point the DNS A record for DomainName here (Cloudflare, DNS only)
+    Value: !Ref ApiAddress
+  InstanceId:
+    Description: The data API instance, for Session Manager
+    Value: !Ref ApiInstance
+  DatabaseEndpoint:
+    Description: The RDS endpoint, reachable only from the instance
+    Value: !GetAtt Database.Endpoint.Address
+  DatabaseMasterSecretArn:
+    Description: Secrets Manager secret holding the master user's password (RDS rotates it)
+    Value: !GetAtt Database.MasterUserSecret.SecretArn
+  DataApiUrl:
+    Description: DATA_API_URL for the API
+    Value: !Sub 'https://${DomainName}'

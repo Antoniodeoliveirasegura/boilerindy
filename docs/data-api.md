@@ -58,10 +58,11 @@ What follows the tables:
   error naming the missing one, so a typo can never leave the data half on each
   database. On Render the deploy fails and the previous one keeps serving.
 
-Setting up the data API itself (the database, PostgREST, the roles `anon`,
-`authenticated`, `service_role` and `authenticator`, and the two `auth.uid()`
-policies in `db/supabase-schema.sql`) and copying the rows across are separate
-steps, done before the variables are set.
+Setting up the data API itself (the database, PostgREST, and the roles `anon`,
+`authenticated`, `service_role` and `authenticator`) and copying the rows
+across are separate steps, done before the variables are set.
+[aws-data-api.md](aws-data-api.md) is the runbook for the one on AWS: RDS
+behind PostgREST at `https://data.boilerindy.app`.
 
 ## Checking it after setting them
 
