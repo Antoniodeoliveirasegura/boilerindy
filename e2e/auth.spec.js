@@ -121,7 +121,7 @@ test.describe('Authentication', () => {
       if (request.url().endsWith('/api/auth/sign-in/verify')) verifies.push(request.postDataJSON().code)
     })
     await page.keyboard.type('111111')
-    await expect(page.getByRole('status').filter({ hasText: 'Incorrect code. Try again.' })).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: 'Incorrect code. 4 tries left.' })).toBeVisible()
     await expect(page.getByLabel('Verification code')).toBeFocused()
     await expect(page).toHaveURL(/\/login/)
 

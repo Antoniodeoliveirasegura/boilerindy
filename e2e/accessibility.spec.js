@@ -81,7 +81,7 @@ test.describe('Accessibility (axe)', () => {
     expect(await blockingViolations(page)).toEqual([])
 
     await page.keyboard.type('111111')
-    await expect(page.getByText('Incorrect code. Try again.')).toBeVisible()
+    await expect(page.getByText('Incorrect code. 4 tries left.')).toBeVisible()
     expect(await blockingViolations(page)).toEqual([])
   })
 

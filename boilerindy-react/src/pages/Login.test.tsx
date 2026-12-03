@@ -48,8 +48,12 @@ const verifyBodies = () =>
     .mock.calls.filter(([url]) => url === '/api/auth/sign-in/verify')
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)))
 
-const wrongCode = () =>
-  jsonResponse(400, { error: { message: 'That code is not right. 4 tries left.', status: 400, code: 'invalid', restart: false } })
+// The verify route's wrong-code answer; `remaining` is left out the way an API
+// from before the count was added answers.
+const wrongCode = (remaining?: number) =>
+  jsonResponse(400, {
+    error: { message: `That code is not right. ${remaining} tries left.`, status: 400, code: 'invalid', restart: false, remaining },
+  })
 const signedIn = () => jsonResponse(200, { session: null })
 
 const restartAnswer = () =>
@@ -283,15 +287,15 @@ describe('Login: the code step', () => {
   })
 
   test('a wrong code says so, marks the field, and the next digit starts over', async () => {
-    const answers = [wrongCode, signedIn]
+    const answers = [() => wrongCode(4), signedIn]
     stubSignInApi({ verify: () => answers.shift()!() })
     renderLoginWithLanding()
     await reachCodeStep()
     typeCode('111111')
 
-    await waitFor(() => expect(codeNote()).toHaveTextContent('Incorrect code. Try again.'))
+    await waitFor(() => expect(codeNote()).toHaveTextContent('Incorrect code. 4 tries left.'))
     expect(codeField()).toHaveAttribute('aria-invalid', 'true')
-    expect(codeField()).toHaveAccessibleDescription('Incorrect code. Try again.')
+    expect(codeField()).toHaveAccessibleDescription('Incorrect code. 4 tries left.')
     expect(codeField()).toHaveFocus()
     // The wrong digits are selected, so typing replaces them.
     expect([codeField().selectionStart, codeField().selectionEnd]).toEqual([0, 6])
@@ -302,6 +306,18 @@ describe('Login: the code step', () => {
     typeCode('246810')
     expect(await signedInPage()).toBeInTheDocument()
     expect(verifyBodies().map((body) => body.code)).toEqual(['111111', '246810'])
+  })
+
+  test('the last try says "1 try left", and an answer with no count says "Try again"', async () => {
+    const answers = [() => wrongCode(1), () => wrongCode()]
+    stubSignInApi({ verify: () => answers.shift()!() })
+    renderLogin()
+    await reachCodeStep()
+
+    typeCode('111111')
+    await waitFor(() => expect(codeNote()).toHaveTextContent('Incorrect code. 1 try left.'))
+    typeCode('222222')
+    await waitFor(() => expect(codeNote()).toHaveTextContent('Incorrect code. Try again.'))
   })
 
   test('a connection error keeps the code and retries it', async () => {

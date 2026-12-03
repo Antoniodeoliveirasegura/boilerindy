@@ -367,10 +367,20 @@ export default function Login() {
         setBanner(error instanceof Error ? error.message : 'Could not verify the code. Please try again.')
         return
       }
-      const { status, code: reason, message } = error as ApiRequestError
+      const { status, code: reason, message, payload } = error as ApiRequestError & {
+        payload?: { error?: { remaining?: unknown } }
+      }
       if (status && status < 500) {
+        // Guesses left, which the verify route sends with a wrong code.
+        const left = payload?.error?.remaining
         setCodeState('incorrect')
-        setCodeNote(reason === 'invalid' ? 'Incorrect code. Try again.' : message)
+        setCodeNote(
+          reason !== 'invalid'
+            ? message
+            : typeof left === 'number'
+              ? `Incorrect code. ${left} ${left === 1 ? 'try' : 'tries'} left.`
+              : 'Incorrect code. Try again.',
+        )
         // Selected, so the next digit typed starts the code over.
         codeInput.current?.focus()
         codeInput.current?.select()
