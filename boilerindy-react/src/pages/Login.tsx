@@ -35,6 +35,29 @@ const CODE_LENGTH = 6
 // How long the Verified check shows before the sign-in moves on.
 const VERIFIED_PAUSE_MS = 700
 
+// The code step's corner art: the five campus lines of the landing's line map,
+// outermost first, bending round the column's corner as one bundle.
+const CORNER_LINES = [
+  'var(--color-cls-sub)',
+  'var(--color-dining-color)',
+  'var(--color-map-color)',
+  'var(--color-bus-title)',
+  'var(--color-events-color)',
+]
+
+function CornerLines({ className }: { className: string }) {
+  return (
+    <svg viewBox="0 0 240 140" className={className} focusable="false">
+      <g fill="none" strokeWidth="8" strokeLinecap="round">
+        {CORNER_LINES.map((stroke, i) => {
+          const r = 72 - i * 12
+          return <path key={stroke} d={`M${150 - r} -8 V40 A${r} ${r} 0 0 0 150 ${40 + r} H248`} style={{ stroke }} />
+        })}
+      </g>
+    </svg>
+  )
+}
+
 export default function Login() {
   const { user, loading, hasStoredSession, onboarding, establishSession, applySession } = useAuth()
   const { dark, toggleTheme } = useTheme()
@@ -527,12 +550,11 @@ export default function Login() {
 
       {/* ── Auth panel ──────────────────────────────────────────────────── */}
       <main id="main" tabIndex={-1} className="relative isolate flex min-w-0 flex-col px-4 pt-3 sm:px-10 sm:pt-5 lg:pt-[26px] focus:outline-none">
-        {/* The code step's iridescent arcs, cropped by the column's corners so
-            the centre stays quiet (index.css, .code-arc). */}
+        {/* The code step's campus lines, in the top corner only: the bottom
+            corners hold the disclaimer's text at every width. */}
         {pendingCode && (
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-            <span className="code-arc right-0 top-0 translate-x-[42%] -translate-y-[42%]" />
-            <span className="code-arc bottom-0 left-0 -translate-x-[42%] translate-y-[42%]" />
+            <CornerLines className="absolute right-0 top-0 w-[clamp(11rem,40vw,17rem)]" />
           </div>
         )}
         <div className="flex items-center justify-between">
