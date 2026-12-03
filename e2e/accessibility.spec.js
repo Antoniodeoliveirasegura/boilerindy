@@ -69,6 +69,22 @@ test.describe('Accessibility (axe)', () => {
     expect(await blockingViolations(page, card)).toEqual([])
   })
 
+  // The emailed-code step of a two-step sign-in, as it opens and after a wrong code.
+  test('the sign-in code step has no serious or critical violations', async ({ page, mockApi }) => {
+    mockApi.logout()
+    mockApi.requireLoginCode()
+    await page.goto('/login')
+    await page.getByLabel('Email address').fill('student@purdue.edu')
+    await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery')
+    await page.locator('form').getByRole('button', { name: 'Sign in' }).click()
+    await expect(page.getByRole('heading', { name: 'Enter the code' })).toBeVisible()
+    expect(await blockingViolations(page)).toEqual([])
+
+    await page.keyboard.type('111111')
+    await expect(page.getByText('Incorrect code. Try again.')).toBeVisible()
+    expect(await blockingViolations(page)).toEqual([])
+  })
+
   // The dialog alone: the page under it is not in the list above yet.
   test('the QR code dialog has no serious or critical violations', async ({ page, mockApi }) => {
     mockApi.logout()

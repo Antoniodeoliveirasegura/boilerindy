@@ -28,6 +28,12 @@ const asideFeatures = [
 ]
 
 type PendingCode = { email: string; flow: 'signin' | 'signup' }
+type CodeState = 'entering' | 'verifying' | 'incorrect' | 'connection' | 'verified'
+
+// The emailed code's length, set by the server (CODE_LENGTH in src/twoFactor.mjs).
+const CODE_LENGTH = 6
+// How long the Verified check shows before the sign-in moves on.
+const VERIFIED_PAUSE_MS = 700
 
 export default function Login() {
   const { user, loading, hasStoredSession, onboarding, establishSession, applySession } = useAuth()
@@ -82,6 +88,13 @@ export default function Login() {
   // library computers, where a trusted device would skip the code for a month.
   const [trustDevice, setTrustDevice] = useState(false)
   const [resending, setResending] = useState(false)
+  const [codeState, setCodeState] = useState<CodeState>('entering')
+  // The code step's feedback line, read out by its live region.
+  const [codeNote, setCodeNote] = useState('')
+  const codeInput = useRef<HTMLInputElement>(null)
+  // Set while a verify is out: the code sends itself on the last digit, and
+  // typing, paste and autofill can land in one tick, before state catches up.
+  const verifying = useRef(false)
   // Destinations come from the router's copy of this page's URL, never
   // window.location: the navigate that ends a sign-in replaces the address at
   // once, so window.location had already lost ?next by the time the session
@@ -124,7 +137,7 @@ export default function Login() {
   // message (tied to it by aria-describedby) is read out.
   function showFieldErrors(next: Record<string, string>) {
     setFieldErr(next)
-    focusField(['name', 'email', 'password', 'confirm', 'code'].find((field) => next[field]) ?? null)
+    focusField(['name', 'email', 'password', 'confirm'].find((field) => next[field]) ?? null)
   }
 
   // Hands off to Supabase, which redirects the browser to Google and back to
@@ -305,6 +318,8 @@ export default function Login() {
   function leaveCodeStep() {
     setPendingCode(null)
     setCode('')
+    setCodeState('entering')
+    setCodeNote('')
     setName('')
     setEmail('')
     setPassword('')
@@ -314,29 +329,63 @@ export default function Login() {
     focusField(tab === 'signup' ? 'name' : 'email')
   }
 
-  async function handleVerifyCode(e: React.FormEvent<HTMLFormElement>) {
+  // Typing, deleting, paste and the browser's code suggestion all land here.
+  // The code sends itself once it has every digit: there is no Verify button.
+  function handleCodeChange(value: string) {
+    const next = value.replace(/\D/g, '').slice(0, CODE_LENGTH)
+    // The field is read-only while a verify is out; this holds for a script too.
+    if (verifying.current || next === code) return
+    setCode(next)
+    setCodeState('entering')
+    setCodeNote('')
+    if (next.length === CODE_LENGTH) void verifyCode(next)
+  }
+
+  // Enter in the field: a retry after a connection error, or a nudge.
+  function handleCodeSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (!pendingCode) return
+    if (code.length === CODE_LENGTH) void verifyCode(code)
+    else setCodeNote(`Enter the ${CODE_LENGTH}-digit code from the email.`)
+  }
+
+  async function verifyCode(value: string) {
+    if (!pendingCode || verifying.current) return
+    verifying.current = true
     clearErrors()
-    if (!/^\d{6}$/.test(code)) {
-      showFieldErrors({ code: 'Enter the 6-digit code from the email.' })
+    setCodeState('verifying')
+    setCodeNote('Verifying…')
+    let data: SignInResponse
+    try {
+      data = (await authRequest('/api/auth/sign-in/verify', {
+        method: 'POST',
+        body: JSON.stringify({ code: value, trustDevice }),
+      })) as SignInResponse
+    } catch (error) {
+      verifying.current = false
+      // The pending sign-in is over: back to the password form, as before.
+      if (closeCodeStepIfOver(error)) {
+        setBanner(error instanceof Error ? error.message : 'Could not verify the code. Please try again.')
+        return
+      }
+      const { status, code: reason, message } = error as ApiRequestError
+      if (status && status < 500) {
+        setCodeState('incorrect')
+        setCodeNote(reason === 'invalid' ? 'Incorrect code. Try again.' : message)
+        // Selected, so the next digit typed starts the code over.
+        codeInput.current?.focus()
+        codeInput.current?.select()
+      } else {
+        // No answer, or the server failed: the code may be right, so keep it.
+        setCodeState('connection')
+        setCodeNote('Verification could not finish. Check your connection and try again.')
+        codeInput.current?.focus()
+      }
       return
     }
-    setSubmitting(true)
-    try {
-      const data = (await authRequest('/api/auth/sign-in/verify', {
-        method: 'POST',
-        body: JSON.stringify({ code, trustDevice }),
-      })) as SignInResponse
-      finishSignIn(data.session ?? null, pendingCode.flow)
-    } catch (error) {
-      // The verify button is disabled while it runs, so put focus back on the
-      // code for another try, or on the password form when the step is over.
-      if (!closeCodeStepIfOver(error)) focusField('code')
-      setBanner(error instanceof Error ? error.message : 'Could not verify the code. Please try again.')
-    } finally {
-      setSubmitting(false)
-    }
+    setCodeState('verified')
+    setCodeNote('Verified')
+    await new Promise((resolve) => setTimeout(resolve, VERIFIED_PAUSE_MS))
+    finishSignIn(data.session ?? null, pendingCode.flow)
   }
 
   // The API flags `restart` when the pending sign-in is over (timed out, too
@@ -351,6 +400,8 @@ export default function Login() {
     if (restart) {
       setPendingCode(null)
       setCode('')
+      setCodeState('entering')
+      setCodeNote('')
       setPassword('')
       setConfirm('')
       setPwVisible(false)
@@ -389,6 +440,22 @@ export default function Login() {
   // instead, and a session that has arrived keeps the skeleton up for the
   // moment before the redirect above.
   const restoring = Boolean(user) || (loading && hasStoredSession !== false)
+
+  // Above the forms, but under the code row on the code step, next to resend.
+  const banners = (
+    <>
+      {banner && (
+        <StatusBanner tone="error" className={pendingCode ? '' : 'mb-4'}>
+          {banner}
+        </StatusBanner>
+      )}
+      {successBanner && (
+        <StatusBanner tone="success" className={pendingCode ? '' : 'mb-4'}>
+          {successBanner}
+        </StatusBanner>
+      )}
+    </>
+  )
 
   return (
     <div className="min-h-screen grid lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] bg-[var(--color-bg-1)] text-[var(--color-txt-0)]">
@@ -449,7 +516,15 @@ export default function Login() {
       </aside>
 
       {/* ── Auth panel ──────────────────────────────────────────────────── */}
-      <main id="main" tabIndex={-1} className="relative flex min-w-0 flex-col px-4 pt-3 sm:px-10 sm:pt-5 lg:pt-[26px] focus:outline-none">
+      <main id="main" tabIndex={-1} className="relative isolate flex min-w-0 flex-col px-4 pt-3 sm:px-10 sm:pt-5 lg:pt-[26px] focus:outline-none">
+        {/* The code step's iridescent arcs, cropped by the column's corners so
+            the centre stays quiet (index.css, .code-arc). */}
+        {pendingCode && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
+            <span className="code-arc right-0 top-0 translate-x-[42%] -translate-y-[42%]" />
+            <span className="code-arc bottom-0 left-0 -translate-x-[42%] translate-y-[42%]" />
+          </div>
+        )}
         <div className="flex items-center justify-between">
           <Link
             to="/"
@@ -469,22 +544,22 @@ export default function Login() {
         </div>
 
         <div className="mx-auto flex w-full max-w-[420px] flex-1 flex-col justify-center py-8 sm:py-12 lg:py-8">
-          <div className="mb-4 flex items-center gap-3 lg:hidden">
+          <div className={`mb-4 flex items-center gap-3 lg:hidden ${pendingCode ? 'justify-center' : ''}`}>
             <BrandMark size={30} />
             <span aria-hidden="true" className="h-5 w-px bg-[var(--color-border-3)]" />
             <span className="eyebrow bare">Student app</span>
           </div>
 
-          <h1 className="page-title compact">
-            {pendingCode ? 'Check your email' : forgotMode ? 'Reset your password' : isSignup ? 'Create your account' : 'Welcome back'}
+          <h1 className={`page-title compact ${pendingCode ? 'text-center' : ''}`}>
+            {pendingCode ? 'Enter the code' : forgotMode ? 'Reset your password' : isSignup ? 'Create your account' : 'Welcome back'}
           </h1>
           {restoring ? (
             <SignInSkeleton signup={isSignup} />
           ) : (
             <>
-              <p className="page-sub mb-6">
+              <p className={`page-sub mb-6 ${pendingCode ? 'text-center' : ''}`}>
                 {pendingCode
-                  ? `We sent a 6-digit code to ${pendingCode.email}. Enter it to ${pendingCode.flow === 'signup' ? 'confirm your email' : 'finish signing in'}.`
+                  ? `Sent to ${pendingCode.email}`
                   : forgotMode
                     ? 'Enter your account email and we will send you a reset link.'
                     : isSignup
@@ -502,17 +577,7 @@ export default function Login() {
                 </button>
               </div>
 
-              {banner && (
-                <StatusBanner tone="error" className="mb-4">
-                  {banner}
-                </StatusBanner>
-              )}
-
-              {successBanner && (
-                <StatusBanner tone="success" className="mb-4">
-                  {successBanner}
-                </StatusBanner>
-              )}
+              {!pendingCode && banners}
 
               {!forgotMode && !pendingCode && (
                 <>
@@ -549,25 +614,12 @@ export default function Login() {
               )}
 
               {pendingCode ? (
-                <form onSubmit={handleVerifyCode} className="space-y-4">
-                  <div>
-                    <label htmlFor="code" className={labelClass}>Verification code</label>
-                    <input
-                      id="code"
-                      aria-invalid={fieldErr.code ? true : undefined}
-                      aria-describedby={fieldErr.code ? 'code-error' : undefined}
-                      className={`${fieldClass(fieldErr.code)} code`}
-                      value={code}
-                      onChange={(ev) => setCode(ev.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="000000"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      autoFocus
-                    />
-                    {fieldErr.code && <p id="code-error" className={errorClass}>{fieldErr.code}</p>}
-                  </div>
-                  <label className="flex cursor-pointer select-none items-start gap-2.5">
+                // Keyed so React mounts it fresh rather than reusing the password
+                // form's nodes, which skipped the code field's autoFocus.
+                <form key="code" onSubmit={handleCodeSubmit} className="space-y-5">
+                  {/* Above the row, not under it: the code sends itself on the
+                      last digit, and this goes out with it. */}
+                  <label className="mx-auto flex w-fit cursor-pointer select-none items-start gap-2.5">
                     <input
                       type="checkbox"
                       checked={trustDevice}
@@ -576,15 +628,93 @@ export default function Login() {
                     />
                     <span className="text-[13.5px] leading-snug text-[var(--color-txt-1)]">Trust this device for 30 days (only on your own device)</span>
                   </label>
-                  <button
-                    type="submit"
-                    disabled={submitting || code.length !== 6}
-                    className="btn btn-primary min-h-11 w-full"
-                  >
-                    <Icon name="check" size={16} />
-                    {submitting ? 'Verifying…' : 'Verify and continue'}
-                  </button>
-                  <div className="flex flex-wrap items-center justify-between gap-x-4">
+
+                  {codeState === 'verified' ? (
+                    <div className="flex h-14 items-center justify-center gap-2.5 font-display text-[17px] font-bold text-[var(--color-success)] animate-[motion-rise_var(--motion-base)_var(--ease-out-expo)_backwards]">
+                      <span className="grid size-10 place-items-center rounded-full bg-[var(--color-success)]/12">
+                        <Icon name="check" size={22} />
+                      </span>
+                      <span aria-hidden="true">Verified</span>
+                    </div>
+                  ) : (
+                    // One real input over six drawn tiles: a screen reader meets
+                    // one labelled field, and paste and autofill fill it whole.
+                    <div className="group relative">
+                      <label htmlFor="code" className="sr-only">Verification code</label>
+                      <input
+                        id="code"
+                        ref={codeInput}
+                        aria-invalid={codeState === 'incorrect' ? true : undefined}
+                        aria-describedby={codeNote ? 'code-note' : undefined}
+                        className="absolute inset-0 z-10 h-full w-full cursor-text border-0 bg-transparent p-0 text-[16px] text-transparent caret-transparent outline-none shadow-none! selection:bg-transparent selection:text-transparent"
+                        value={code}
+                        onChange={(ev) => handleCodeChange(ev.target.value)}
+                        readOnly={codeState === 'verifying'}
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        autoFocus
+                      />
+                      <div aria-hidden="true" className="grid grid-cols-6 gap-2 sm:gap-2.5">
+                        {Array.from({ length: CODE_LENGTH }, (_, i) => {
+                          const digit = code[i]
+                          const active = codeState !== 'verifying' && i === Math.min(code.length, CODE_LENGTH - 1)
+                          return (
+                            <div
+                              key={i}
+                              className={`relative grid h-14 place-items-center rounded-[var(--radius-xl)] border font-display text-[24px] font-bold tabular-nums text-[var(--color-txt-0)] transition-colors duration-[120ms] ${
+                                digit
+                                  ? 'border-[var(--color-border-2)] bg-[var(--color-surface)] shadow-[var(--shadow-sm)]'
+                                  : 'border-transparent bg-[var(--color-bg-2)]'
+                              } ${active ? 'group-focus-within:border-[var(--color-txt-0)]' : ''} ${
+                                codeState === 'verifying' ? 'animate-[pulse_1.2s_ease-in-out_infinite]' : ''
+                              }`}
+                            >
+                              {digit ? (
+                                <span key={digit} className="animate-[motion-rise_var(--motion-base)_var(--ease-out-expo)_backwards]">
+                                  {digit}
+                                </span>
+                              ) : (
+                                active && (
+                                  <span className="h-7 w-0.5 rounded-full bg-[var(--color-txt-0)] opacity-0 group-focus-within:opacity-100 group-focus-within:animate-[pulse_1.1s_ease-in-out_infinite]" />
+                                )
+                              )}
+                              {/* A wrong code tints the row, then the tint fades. */}
+                              {codeState === 'incorrect' && (
+                                <span className="absolute -inset-px rounded-[inherit] border border-[var(--color-error)] bg-[var(--color-error)]/10 animate-[motion-fade-out_var(--motion-slow)_var(--ease-exit)_1.2s_forwards]" />
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="min-h-11 text-center">
+                    <p
+                      id="code-note"
+                      role="status"
+                      className={
+                        codeState === 'verified'
+                          ? 'sr-only'
+                          : `text-[13.5px] font-medium leading-snug ${codeState === 'incorrect' ? 'text-[var(--color-error)]' : 'text-[var(--color-txt-2)]'}`
+                      }
+                    >
+                      {codeNote}
+                    </p>
+                    {codeState === 'connection' && (
+                      <button
+                        type="button"
+                        onClick={() => void verifyCode(code)}
+                        className={`inline-flex min-h-11 items-center bg-transparent text-[13px] ${textLink}`}
+                      >
+                        Try again
+                      </button>
+                    )}
+                  </div>
+
+                  {banners}
+
+                  <div className="flex flex-wrap items-center justify-center gap-x-6">
                     <button
                       type="button"
                       onClick={handleResendCode}

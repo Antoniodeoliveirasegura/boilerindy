@@ -1106,6 +1106,20 @@ input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [typ
     box-shadow: none;
   }
 
+  /* The sign-in code step's corner arcs (Login): a soft ring blending the
+     route colours (pink, lavender, blue, mint), placed so a corner crops it.
+     Still, like the rest of the site; the page sets where it sits. */
+  .code-arc {
+    position: absolute;
+    width: clamp(18rem, 55vw, 34rem);
+    aspect-ratio: 1;
+    border-radius: 9999px;
+    background: conic-gradient(from 200deg, var(--color-events-color), var(--color-tasks-color), var(--color-cls-sub), var(--color-map-color), var(--color-events-color));
+    mask: radial-gradient(closest-side, transparent 60%, #000 68%, #000 82%, transparent 96%);
+    opacity: 0.22;
+    filter: blur(12px);
+  }
+
   /* Ink plate with amber caps: "Not in service", signage notes. */
   .plate {
     display: inline-flex;
