@@ -1,10 +1,15 @@
 # When the database cannot be reached
 
-The API keeps all its state in one Supabase project (Postgres behind
-PostgREST). When that project stops answering, every signed-in page and every
-read that needs a table fails, while the Render service itself stays up. This
-page is what happened on 2026-11-03, how to tell it is happening again, how to
-recover, and what the API does in the meantime.
+Since 2026-12-01 the API keeps its tables and database functions on one AWS
+instance, Postgres 17 behind PostgREST at `https://data.boilerindy.app`
+([aws-data-api.md](aws-data-api.md)), while Supabase keeps sign-in (Auth) and
+the marketplace photos (Storage). When the data API stops answering, every
+signed-in page and every read that needs a table fails, while the Render
+service itself stays up. When Supabase stops answering, signing in and the
+marketplace photos fail, and a student who is already signed in carries on,
+since the sessions are in `user_sessions` with the other tables. This page is
+how to tell, how to recover, what the API does in the meantime, and what
+happened on 2026-11-03, when the tables were still on Supabase.
 
 ## 2026-11-03
 
@@ -71,22 +76,35 @@ ingest can follow the ticks onto the API's timers (`SCHEDULED_JOBS_IN_PROCESS`,
 [scheduled-jobs-in-process.md](scheduled-jobs-in-process.md)), which leaves
 pg_cron running SQL only.
 
+**On 2026-12-01 the tables and database functions moved off Nano** to the AWS
+instance ([aws-data-api.md](aws-data-api.md)), so BoilerIndy's queries no
+longer run on it; Nano still runs sign-in and Storage.
+
 ## How to tell
 
 - `curl -s https://boilerindy-api.onrender.com/api/health/db` answers 200
   `{"ok":true}` when the API can read the database, and 503 with code
   `database_unavailable` when it cannot. `GET /api/health` never touches the
   database and stays 200 through an outage; it is the keep-warm probe, not a
-  health check of the database. With `DATA_API_URL` set, the probe reads the
-  data API's database, where the tables are ([data-api.md](data-api.md)).
+  health check of the database. With `DATA_API_URL` set, as in production
+  since 2026-12-01, the probe reads the data API's database, where the tables
+  are ([data-api.md](data-api.md)), so it stays 200 while Supabase is down.
 - The Render log has one line a minute while it lasts:
   `[database] unavailable (Supabase 522 Connection timed out) at GET /api/me: 14 request(s) answered 503 database_unavailable since the previous line`.
 - Sentry has the issue `database: unavailable` (one fingerprint), with an event
   when the outage starts and one every 15 minutes while it lasts.
 - The scheduled `Database health` workflow (`.github/workflows/db-health.yml`)
   fails; GitHub emails whoever last changed its schedule.
+- On the data API instance, from a Mac signed in to AWS
+  ([aws-data-api.md](aws-data-api.md#running-it)):
+  `infra/aws-data-api/data-api.sh probe` answers 200 and a row count when
+  PostgREST and Postgres both answer, and
+  `data-api.sh run 'systemctl is-active postgresql-boilerindy postgrest caddy'`
+  names a service that stopped. The instance's own health check emails within
+  5 minutes of Postgres or PostgREST stopping ([Alerts](#alerts)).
 - In the Supabase dashboard the project reads Unhealthy, Observability >
-  Database stops plotting, and Logs > Postgres goes quiet.
+  Database stops plotting, and Logs > Postgres goes quiet. Since the move that
+  means sign-in and the photos, not the tables.
 
 One thing that looks like a signal and is not: a key-less
 `curl https://<ref>.supabase.co/rest/v1/` answers a fast 401 from Supabase's
@@ -94,19 +112,46 @@ edge gateway (`sb-gateway-version: 1`) even when the project is down.
 
 ## Recovering
 
+### The data API instance (the tables)
+
+1. Find what stopped:
+   `data-api.sh run 'systemctl is-active postgresql-boilerindy postgrest caddy'`,
+   then the last lines of the one that is not `active`, for example
+   `data-api.sh run 'journalctl -u postgrest -n 50 --no-pager'` (or
+   `postgresql-boilerindy`), and the room left with
+   `data-api.sh run 'free -m; df -h / /srv/postgres'`. Caddy's journal holds
+   no key (Caddy hides `Authorization`, and a filter in the Caddyfile deletes
+   the `apikey` header), but an error line there carries the request's URL,
+   which can hold a user's id: read it in `data-api.sh shell` rather than
+   through `run`, whose output Systems Manager keeps.
+2. Restart it: `data-api.sh run 'systemctl restart postgrest'` (or `caddy`, or
+   `postgresql-boilerindy`; PostgREST reconnects by itself once Postgres is
+   back). When more than one is down, or `run` gets no answer, reboot the
+   instance: `data-api.sh run 'systemctl reboot'` takes about a minute, and
+   the EC2 console's Reboot (Instances, Instance state) works when Run Command
+   cannot reach it. If the status-check alarm stays on after a reboot, stop and
+   start the instance from the same menu, which moves it to other hardware.
+   The database is on its own volume and the Elastic IP stays, so nothing else
+   changes.
+3. Watch `GET /api/health/db` until it answers 200. Nothing needs redeploying:
+   the API answers 503 `database_unavailable` until then and recovers by
+   itself.
+4. Look for the cause. Ubuntu's security updates run at 09:00 UTC and can
+   restart Postgres when one of its libraries changes;
+   `/var/log/unattended-upgrades/unattended-upgrades.log` on the instance says
+   whether they did. A lost volume or instance comes back from the snapshots
+   ([aws-data-api.md](aws-data-api.md#running-it)).
+5. Resolve the Sentry issue so the next outage alerts as a regression.
+
+### Supabase (sign-in and the photos)
+
 1. In the Supabase dashboard, open the project, then Settings > General >
    Project availability > Restart project. On 2026-11-03 it took 11 minutes
    from the click to the first good answer: Cloudflare 525 and 521 while the
    machine booted, then `PGRST002` while PostgREST loaded its schema cache.
-2. Watch `GET /api/health/db` until it answers 200. Nothing needs redeploying:
-   the API answers 503 `database_unavailable` until then and recovers by
-   itself.
+2. Try a sign-in on the website until one works. Nothing needs redeploying.
 3. Check Observability > Database: memory commitment near its capacity means
    the next freeze is a matter of time.
-4. Scheduled jobs that fell inside the outage show as Failed on the cron page;
-   each catches up on its next run (the re-sync hourly, the ingest at the next
-   6-hour mark). Resolve the Sentry issue so the next outage alerts as a
-   regression.
 
 ## What the API does meanwhile
 
@@ -141,9 +186,16 @@ calendar feed host) is not one of them.
   from `main`, three tries a minute apart. GitHub throttles scheduled
   workflows ([keep-warm.md](keep-warm.md) saw gaps of up to 4.5 hours), so it
   catches a long outage, not a short one.
-- **An external monitor** is the reliable minute-level alarm, and needs an
-  account the owner creates: for example an UptimeRobot HTTP(s) monitor on
+- **UptimeRobot**, on the owner's account since 2026-11-03, checks
   `https://boilerindy-api.onrender.com/api/health/db` every 5 minutes (the
-  free plan's shortest), alerting when the answer is not 200. Every caller
-  shares one database read every 10 seconds, so monitors cost the database
-  nothing.
+  free plan's shortest) and alerts when the answer is not 200. It is the
+  reliable minute-level alarm, and it also keeps the free Render instance
+  awake ([keep-warm.md](keep-warm.md)). Every caller shares one database read
+  every 10 seconds, so monitors cost the database nothing.
+- **The data API instance** emails through its SNS topic, to the address the
+  stack was made with. Its health check (every 5 minutes: Postgres up,
+  PostgREST ready, both disks under 80% full, 100 MB of memory available)
+  sends `ALARM: BoilerIndy data API` with what failed when the answer changes,
+  and `OK: BoilerIndy data API` once every check passes again. CloudWatch
+  alarms email when the instance fails its status checks or is billed for
+  burst CPU ([aws-data-api.md](aws-data-api.md)).

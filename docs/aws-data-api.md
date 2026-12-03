@@ -53,6 +53,14 @@ and restore.
   template, the repo or a log.
 - **The SQL cleanup jobs** in `db/supabase-retention.sql` run in pg_cron, as
   postgres, in database `postgres`.
+- **Supabase stays awake.** With the tables here, only sign-ins and photo
+  uploads reach Supabase's database, and Supabase pauses a Free plan project
+  that shows too little database activity over 7 days. So the API reads one
+  user through Supabase Auth every 6 hours (05:23, 11:23, 17:23 and 23:23
+  UTC) on its own timer (`SCHEDULED_JOBS_IN_PROCESS`) and logs
+  `[keep-alive] Supabase Auth answered in N ms`. It goes through Auth, so
+  switching Supabase's Data API off does not stop it
+  ([scheduled-jobs-in-process.md](scheduled-jobs-in-process.md#the-supabase-keep-alive)).
 - **Alarms**, emailed through SNS: the instance's EC2 status checks and burst
   CPU it is billed for, and a health check on the box every 5 minutes
   (Postgres up, PostgREST ready, disks under 80%, 100 MB of memory free) that
@@ -192,22 +200,33 @@ open. About 15 minutes:
    `data-api.sh counts supabase` with `data-api.sh counts`: the busy tables
    (`user_sessions`, `calendar_items`, `users`, `push_deliveries`) should
    match, or differ only by rows written in the gap.
-5. Add both variables to the local `.env` as well: the admin scripts in
-   `scripts/` follow them.
+5. The admin scripts in `scripts/` follow both variables too. Keep them in
+   `~/.local/share/boilerindy-data-api/data-api.env` (`data-api.sh env-file`)
+   and run a script with
+   `node --env-file=$HOME/.local/share/boilerindy-data-api/data-api.env scripts/<name>.mjs`;
+   in `.env` they would point `pnpm run dev` at production's tables as well.
 
 **Done** after a day of clean Render logs (no `[database]` or `[unhandled]`
 lines), working sign-ins and a green UptimeRobot monitor.
 
 **Rolling back**, in the first hours: unset both variables on Render, and the
-API reads Supabase again at once. Rows written to the instance since the
-cutover are not on Supabase: copy the changed tables back (`pg_dump
---data-only` through the tunnel) before leaving it for good.
+API reads Supabase again at once. If Supabase's Data API has been switched off
+since (Integrations, Data API), switch it back on first, or those reads fail
+too. Rows written to the instance since the cutover are not on Supabase: copy
+the changed tables back (`pg_dump --data-only` through the tunnel) before
+leaving it for good.
 
 ## Running it
 
 - **Health.** `data-api.sh probe` from anywhere; on the instance,
   `data-api.sh run 'systemctl is-active postgresql-boilerindy postgrest caddy'`
-  and `data-api.sh run 'journalctl -u postgrest -u caddy -n 50 --no-pager'`.
+  and `data-api.sh run 'journalctl -u postgrest -u postgresql-boilerindy -n 50 --no-pager'`.
+  Caddy's error lines carry the failed request's URL and headers but no key:
+  Caddy hides `Authorization` and the cookies, and a filter in the Caddyfile
+  deletes the `apikey` header. The URL can hold a user's id, so read Caddy's
+  journal in `data-api.sh shell` rather than through `run`, whose output
+  Systems Manager keeps. What to do when something is down:
+  [database-outage.md](database-outage.md#recovering).
 - **Restart.** `data-api.sh run 'systemctl restart postgrest'` (or `caddy`,
   or `postgresql-boilerindy`); the whole instance with `systemctl reboot`,
   about a minute.
@@ -237,7 +256,11 @@ cutover are not on Supabase: copy the changed tables back (`pg_dump
   then shows the swap as drift on `DataVolume`.
 - **The instance is replaceable.** The database lives on `DataVolume`, so a
   new instance finds it, mounts it at `/srv/postgres` and starts on the same
-  data; only a new `ImageId` replaces the instance, so leave it be.
+  data; only a new `ImageId` replaces the instance, so leave it be. The
+  first-boot script (`UserData` in the template) runs on a new instance
+  only, and a change to it makes the next `apply` stop and start the running
+  one (a minute or two offline): make the same change on the running
+  instance with `data-api.sh run` when it lands, and apply at a quiet hour.
 - **Removing it.** Delete the stack. The database volume leaves a final
   snapshot, which costs storage until deleted, and the Parameter Store
   secrets stay until deleted by hand.

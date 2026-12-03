@@ -1,4 +1,4 @@
-# The re-sync and the ingest in the API process
+# The re-sync, the ingest and the Supabase keep-alive in the API process
 
 The hourly calendar re-sync ([source-resync.md](source-resync.md)) and the
 6-hourly campus events ingest ([campus-events-ingest.md](campus-events-ingest.md))
@@ -7,7 +7,9 @@ them through pg_net, behind `SCHEDULED_JOBS_IN_PROCESS` (off by default), as
 the push ticks do behind `PUSH_TICKS_IN_PROCESS`
 ([push-notifications.md](push-notifications.md#running-the-ticks-in-the-api-process)).
 Once both switches are on and their jobs paused, pg_cron only runs SQL inside
-the database and no running job carries `PUSH_CRON_SECRET`.
+the database and no running job carries `PUSH_CRON_SECRET`. The same switch
+runs a Supabase Auth call every 6 hours that keeps the Supabase project from
+being paused for inactivity ([the Supabase keep-alive](#the-supabase-keep-alive)).
 
 ## What runs when
 
@@ -15,17 +17,19 @@ the database and no running job carries `PUSH_CRON_SECRET`.
 |---|---|---|---|
 | Calendar re-sync | `boilerindy-source-resync` (32), job 3 in production | minute 17 of every hour (`17 * * * *`) | `POST /api/internal/sources/resync` |
 | Campus events ingest | `boilerindy-campus-events-ingest` (44), job 4 in production | 00:41, 06:41, 12:41 and 18:41 (`41 */6 * * *`) | `POST /api/internal/campus-events/ingest` |
+| Supabase keep-alive | none | 05:23, 11:23, 17:23 and 23:23 (`23 5,11,17,23 * * *`) | none: one Supabase Auth read, `auth.admin.listUsers` |
 
-With the switch on, the server starts both once it is listening
+With the switch on, the server starts all three once it is listening
 (`startScheduledJobs` in `src/scheduledJobs.mjs`, on the runners
 `createSourcesRouter` and `createCampusEventsRouter` expose as
-`router.runResync` and `router.runIngest`), at the jobs' own slots: clock
-times, not an interval from boot, so the Render log keeps its times and a
-deploy cannot push the ingest back by up to 6 hours. The timers need no
-`PUSH_CRON_SECRET`, and the server logs one line when they start:
+`router.runResync` and `router.runIngest`, and the server's Supabase client
+for the keep-alive), at the jobs' own slots: clock times, not an interval from
+boot, so the Render log keeps its times and a deploy cannot push the ingest
+back by up to 6 hours. The timers need no `PUSH_CRON_SECRET`, and the server
+logs one line when they start:
 
 ```text
-[scheduled-jobs] in-process re-sync and ingest on: the source re-sync at minute 17 of every hour, next 11:17 UTC; the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next 12:41 UTC
+[scheduled-jobs] in-process re-sync, ingest and keep-alive on: the source re-sync at minute 17 of every hour, next 11:17 UTC; the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next 12:41 UTC; the Supabase Auth keep-alive at 05:23, 11:23, 17:23 and 23:23 UTC, next 11:23 UTC
 ```
 
 Why:
@@ -78,6 +82,45 @@ The UptimeRobot monitor on `/api/health/db` (every 5 minutes, see
 [database-outage.md](database-outage.md#alerts)) already does that for the
 push ticks ([keep-warm.md](keep-warm.md)).
 
+## The Supabase keep-alive
+
+Since 2026-12-01 the tables live on the AWS data API
+([aws-data-api.md](aws-data-api.md)), and Supabase's Free plan serves only
+sign-in (Supabase Auth) and the marketplace photos (Supabase Storage). So only
+sign-ins and photo uploads reach Supabase's database, and Supabase pauses a
+Free plan project that shows too little database activity over 7 days
+([Supabase's page on pausing](https://supabase.com/docs/guides/platform/free-project-pausing)).
+A quiet week, such as the winter break, would leave sign-in down until someone
+resumed the project from the Supabase dashboard.
+
+So every 6 hours, at 05:23, 11:23, 17:23 and 23:23 UTC, the server asks
+Supabase Auth for the first page of users, one user long
+(`auth.admin.listUsers({ page: 1, perPage: 1 })`), which Auth reads from
+`auth.users` in Supabase's database. It logs one line each time, how long Auth
+took or the error's message, and nothing of the user it read:
+
+```text
+[keep-alive] Supabase Auth answered in 184 ms
+[keep-alive] Supabase Auth failed: Invalid API key (HTTP 401)
+```
+
+- It goes through Auth, which supabase-js sends to `SUPABASE_URL` whatever
+  `DATA_API_URL` says ([data-api.md](data-api.md)), and not through Supabase's
+  Data API (`/rest/v1/`), so it keeps working once that is switched off.
+- A failure is an error line, so Sentry gets it too, and the next slot runs
+  as usual.
+- It needs no variable of its own and no pg_cron job: `SCHEDULED_JOBS_IN_PROCESS`
+  on is enough.
+
+Supabase promises no number. Its page says that a handful of requests each
+day typically keeps a project awake, with no guarantee, which is why the call
+runs four times a day rather than once, and it does not say whether Auth's own
+reads of its tables count. Supabase emails the owner about a week before it
+pauses a project. If that email comes, open the project in the Supabase
+dashboard, which counts as activity, and run the keep-alive more often
+(`KEEP_ALIVE_SLOT` in `src/scheduledJobs.mjs`). A paused project can be
+resumed from the dashboard for up to a year.
+
 ## Checking it
 
 - The ingest logs the same line at every slot, from its timer or its route:
@@ -93,6 +136,9 @@ push ticks ([keep-warm.md](keep-warm.md)).
   `[resync] in-process run` or `[campus-events] in-process run`, rather than
   the route. A run skipped because the last one, or a call from the route,
   was still going logs a line saying so.
+- The keep-alive logs `[keep-alive] Supabase Auth answered in N ms` at
+  05:23, 11:23, 17:23 and 23:23 UTC, or its `failed:` line. A slot with
+  neither means the process was asleep or restarting at that minute.
 - In the database, `select max(last_synced_at) from linked_sources;` moves
   through the day while feeds come due (each one 6 hours after its last
   sync), and `select max(last_seen_at) from campus_events;` moves at each
@@ -103,13 +149,16 @@ push ticks ([keep-warm.md](keep-warm.md)).
 Run the same `cron.alter_job` lines with `active := true`, then set
 `SCHEDULED_JOBS_IN_PROCESS=off`. The routes never went away. If
 `PUSH_CRON_SECRET` was rotated in the meantime, re-create the two jobs'
-commands with the new secret first.
+commands with the new secret first. The switch off stops the keep-alive too,
+and the Supabase project is then kept awake only by sign-ins, photo uploads
+and visits to it in the Supabase dashboard.
 
 ## Limits
 
-- A slot the process misses (asleep, or restarting through a deploy at :17 or
-  :41) is not made up; the next slot runs.
+- A slot the process misses (asleep, or restarting through a deploy at :17,
+  :41 or :23) is not made up; the next slot runs. For the keep-alive that is
+  6 hours later.
 - A run still going when its next slot comes is skipped, not stacked.
 - Each job's lock is per process. A second instance of the server would run
-  both jobs twice, and two ingests at once could sweep each other's rows, so
+  each job twice, and two ingests at once could sweep each other's rows, so
   keep the service on one instance while the switch is on.
