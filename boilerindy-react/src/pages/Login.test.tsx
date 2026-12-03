@@ -27,18 +27,34 @@ function jsonResponse(status: number, body: unknown) {
 }
 
 // Two-step sign-in as the server answers it: the password checks out and a
-// code is emailed. `verify` and `resend` answer the code step.
-function stubSignInApi({ verify, resend }: { verify?: Response; resend?: Response } = {}) {
+// code is emailed. `verify` and `resend` answer the code step, one call each.
+type Answer = () => Response | Promise<Response>
+function stubSignInApi({ verify, resend }: { verify?: Answer; resend?: Answer } = {}) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
       if (url === '/api/auth/sign-in') return jsonResponse(200, { twoFactorRequired: true, email: 's***@purdue.edu' })
-      if (url === '/api/auth/sign-in/verify' && verify) return verify
-      if (url === '/api/auth/sign-in/resend' && resend) return resend
+      if (url === '/api/auth/sign-in/verify' && verify) return verify()
+      if (url === '/api/auth/sign-in/resend' && resend) return resend()
       return jsonResponse(404, { error: { message: 'Not found', status: 404 } })
     }),
   )
 }
+
+/** The bodies of every verify the page sent. */
+const verifyBodies = () =>
+  vi
+    .mocked(fetch)
+    .mock.calls.filter(([url]) => url === '/api/auth/sign-in/verify')
+    .map(([, init]) => JSON.parse(String((init as RequestInit).body)))
+
+// The verify route's wrong-code answer; `remaining` is left out the way an API
+// from before the count was added answers.
+const wrongCode = (remaining?: number) =>
+  jsonResponse(400, {
+    error: { message: `That code is not right. ${remaining} tries left.`, status: 400, code: 'invalid', restart: false, remaining },
+  })
+const signedIn = () => jsonResponse(200, { session: null })
 
 const restartAnswer = () =>
   jsonResponse(400, { error: { message: 'This sign-in timed out. Enter your password again.', status: 400, restart: true } })
@@ -51,14 +67,35 @@ function renderLogin(entry = '/login') {
   )
 }
 
+// The page and where a finished sign-in lands.
+function renderLoginWithLanding() {
+  return render(
+    <MemoryRouter initialEntries={['/login']} useTransitions={false}>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="*" element={<p>Signed in</p>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+}
+// Past the Verified check's pause (VERIFIED_PAUSE_MS), with room for a slow run.
+const signedInPage = () => screen.findByText('Signed in', {}, { timeout: 3000 })
+
 const emailField = () => document.getElementById('email') as HTMLInputElement
 const passwordField = () => document.getElementById('password') as HTMLInputElement
+const codeField = () => document.getElementById('code') as HTMLInputElement
+const codeNote = () => document.getElementById('code-note') as HTMLParagraphElement
 
 async function reachCodeStep() {
   fireEvent.change(emailField(), { target: { value: 'student@purdue.edu' } })
   fireEvent.change(passwordField(), { target: { value: 'correct-horse-battery' } })
   fireEvent.click(formSubmit())
-  await screen.findByRole('heading', { level: 1, name: 'Check your email' })
+  await screen.findByRole('heading', { level: 1, name: 'Enter the code' })
+}
+
+/** Types the code one digit at a time, as a student would. */
+function typeCode(digits: string) {
+  for (let i = 1; i <= digits.length; i++) fireEvent.change(codeField(), { target: { value: digits.slice(0, i) } })
 }
 
 // The form's submit, not the "Sign in" mode switch above it.
@@ -170,7 +207,7 @@ describe('Login: leaving the code step', () => {
   })
 
   test('a timed-out code step keeps the email, drops the password and puts focus on it', async () => {
-    stubSignInApi({ resend: restartAnswer() })
+    stubSignInApi({ resend: restartAnswer })
     renderLogin()
     await reachCodeStep()
 
@@ -182,19 +219,131 @@ describe('Login: leaving the code step', () => {
     await waitFor(() => expect(passwordField()).toHaveFocus())
   })
 
-  // The verify button is disabled while it runs, so focus fell to the page.
-  test('a wrong code puts focus back on the code field', async () => {
-    stubSignInApi({ verify: jsonResponse(400, { error: { message: 'That code is not right.', status: 400 } }) })
+  test('a code that finds the sign-in over goes back to the password form', async () => {
+    stubSignInApi({ verify: restartAnswer })
     renderLogin()
     await reachCodeStep()
-    const codeField = document.getElementById('code') as HTMLInputElement
-    fireEvent.change(codeField, { target: { value: '123456' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Verify and continue' }))
-    // Where a mouse press leaves focus once the button is disabled.
-    ;(document.activeElement as HTMLElement | null)?.blur()
+    typeCode('123456')
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('That code is not right.')
-    await waitFor(() => expect(document.getElementById('code')).toHaveFocus())
+    await screen.findByRole('heading', { level: 1, name: 'Welcome back' })
+    expect(screen.getByRole('alert')).toHaveTextContent('This sign-in timed out.')
+    expect(passwordField()).toHaveValue('')
+    await waitFor(() => expect(passwordField()).toHaveFocus())
+  })
+})
+
+// The redesigned step (handoff 2026-12-03): one labelled field drawn as six
+// tiles that sends itself on the last digit, with no Verify button.
+describe('Login: the code step', () => {
+  test('one labelled field, sent to the masked address, with no Verify button', async () => {
+    renderLogin()
+    await reachCodeStep()
+
+    expect(screen.getByLabelText('Verification code')).toBe(codeField())
+    // A fresh field, not the password form's reused: autoFocus only runs on mount.
+    expect(codeField()).toHaveFocus()
+    expect(codeField()).toHaveAttribute('inputmode', 'numeric')
+    expect(codeField()).toHaveAttribute('autocomplete', 'one-time-code')
+    expect(screen.getByText('Sent to s***@purdue.edu')).toBeInTheDocument()
+    expect(formSubmit()).toBeNull()
+    // The trust choice goes out with the code, so it comes before the field.
+    const trust = screen.getByLabelText(/Trust this device/)
+    expect(trust.compareDocumentPosition(codeField()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  test('the sixth digit sends the code once, and nothing sends it again while it is out', async () => {
+    let answer: (response: Response) => void = () => {}
+    stubSignInApi({ verify: () => new Promise<Response>((resolve) => (answer = resolve)) })
+    renderLoginWithLanding()
+    await reachCodeStep()
+    fireEvent.click(screen.getByLabelText(/Trust this device/))
+
+    typeCode('02468')
+    expect(verifyBodies()).toEqual([])
+    typeCode('024680')
+    expect(codeField()).toHaveAttribute('readonly')
+    expect(codeNote()).toHaveTextContent('Verifying…')
+    // Autofill landing on top, and Enter, while the first is still out.
+    fireEvent.change(codeField(), { target: { value: '135791' } })
+    fireEvent.submit(codeField().closest('form') as HTMLFormElement)
+
+    expect(verifyBodies()).toEqual([{ code: '024680', trustDevice: true }])
+    answer(signedIn())
+    await waitFor(() => expect(codeNote()).toHaveTextContent('Verified'))
+    expect(codeField()).toBeNull()
+    expect(await signedInPage()).toBeInTheDocument()
+    expect(verifyBodies()).toHaveLength(1)
+  })
+
+  test('a pasted code, spaces and all, sends the same single request', async () => {
+    stubSignInApi({ verify: signedIn })
+    renderLoginWithLanding()
+    await reachCodeStep()
+
+    fireEvent.change(codeField(), { target: { value: '012 345' } })
+
+    expect(verifyBodies()).toEqual([{ code: '012345', trustDevice: false }])
+    expect(await signedInPage()).toBeInTheDocument()
+  })
+
+  test('a wrong code says so, marks the field, and the next digit starts over', async () => {
+    const answers = [() => wrongCode(4), signedIn]
+    stubSignInApi({ verify: () => answers.shift()!() })
+    renderLoginWithLanding()
+    await reachCodeStep()
+    typeCode('111111')
+
+    await waitFor(() => expect(codeNote()).toHaveTextContent('Incorrect code. 4 tries left.'))
+    expect(codeField()).toHaveAttribute('aria-invalid', 'true')
+    expect(codeField()).toHaveAccessibleDescription('Incorrect code. 4 tries left.')
+    expect(codeField()).toHaveFocus()
+    // The wrong digits are selected, so typing replaces them.
+    expect([codeField().selectionStart, codeField().selectionEnd]).toEqual([0, 6])
+
+    typeCode('2')
+    expect(codeField()).not.toHaveAttribute('aria-invalid')
+    expect(codeNote()).toHaveTextContent('')
+    typeCode('246810')
+    expect(await signedInPage()).toBeInTheDocument()
+    expect(verifyBodies().map((body) => body.code)).toEqual(['111111', '246810'])
+  })
+
+  test('the last try says "1 try left", and an answer with no count says "Try again"', async () => {
+    const answers = [() => wrongCode(1), () => wrongCode()]
+    stubSignInApi({ verify: () => answers.shift()!() })
+    renderLogin()
+    await reachCodeStep()
+
+    typeCode('111111')
+    await waitFor(() => expect(codeNote()).toHaveTextContent('Incorrect code. 1 try left.'))
+    typeCode('222222')
+    await waitFor(() => expect(codeNote()).toHaveTextContent('Incorrect code. Try again.'))
+  })
+
+  test('a connection error keeps the code and retries it', async () => {
+    const answers: Answer[] = [() => Promise.reject(new TypeError('Failed to fetch')), signedIn]
+    stubSignInApi({ verify: () => answers.shift()!() })
+    renderLoginWithLanding()
+    await reachCodeStep()
+    typeCode('246810')
+
+    await waitFor(() => expect(codeNote()).toHaveTextContent('Verification could not finish.'))
+    expect(codeField()).toHaveValue('246810')
+    expect(codeField()).not.toHaveAttribute('aria-invalid')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await signedInPage()).toBeInTheDocument()
+    expect(verifyBodies().map((body) => body.code)).toEqual(['246810', '246810'])
+  })
+
+  test('a server failure is a connection error, not a wrong code', async () => {
+    stubSignInApi({ verify: () => new Response('Bad gateway', { status: 502 }) })
+    renderLogin()
+    await reachCodeStep()
+    typeCode('246810')
+
+    await waitFor(() => expect(codeNote()).toHaveTextContent('Verification could not finish.'))
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
   })
 })
 

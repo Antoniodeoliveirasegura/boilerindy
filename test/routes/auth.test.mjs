@@ -1201,6 +1201,7 @@ test('two-step: a correct password mails a code and holds a short session with n
     assert.equal(wrong.body.error.code, 'invalid')
     assert.equal(wrong.body.error.restart, false)
     assert.equal(wrong.body.error.message, 'That code is not right. 4 tries left.')
+    assert.equal(wrong.body.error.remaining, 4)
     assert.equal(challengeRow(db).attempts, 1)
 
     const right = await call('POST', '/api/auth/sign-in/verify', { cookie: res.cookie, body: { code: codes[0] } })
@@ -1255,6 +1256,10 @@ test('two-step: forty wrong codes at once share the five guesses, and the right 
     // fifth ended the sign-in, and the other 35 found no guess left to count.
     const notRight = burst.filter((answer) => answer.body.error.code === 'invalid').map((answer) => answer.body.error.message)
     assert.deepEqual(notRight.sort(), [1, 2, 3, 4].map((n) => `That code is not right. ${n} ${n === 1 ? 'try' : 'tries'} left.`))
+    const left = burst.filter((answer) => answer.body.error.code === 'invalid').map((answer) => answer.body.error.remaining)
+    assert.deepEqual(left.sort(), [1, 2, 3, 4])
+    // Only a wrong code carries a count.
+    assert.ok(burst.every((answer) => answer.body.error.code === 'invalid' || !('remaining' in answer.body.error)))
     assert.ok(burst.every((answer) => answer.body.error.code === 'invalid' || answer.body.error.restart === true))
     assert.deepEqual(db.sign_in_challenges, [])
 

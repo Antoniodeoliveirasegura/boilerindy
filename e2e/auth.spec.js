@@ -107,19 +107,48 @@ test.describe('Authentication', () => {
     await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery')
     await page.locator('form').getByRole('button', { name: 'Sign in' }).click()
 
-    await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Enter the code' })).toBeVisible()
+    await expect(page.getByText('Sent to s***@purdue.edu')).toBeVisible()
     await expect(page).toHaveURL(/\/login/)
     // Opt-in, for a student's own device: lab and library computers are shared.
     await expect(page.getByLabel(/Trust this device/)).not.toBeChecked()
+    // The code sends itself on the last digit: there is no Verify button.
+    await expect(page.getByLabel('Verification code')).toBeFocused()
+    await expect(page.locator('form').getByRole('button', { name: /Verify/ })).toHaveCount(0)
 
-    await page.getByLabel('Verification code').fill('111111')
-    await page.getByRole('button', { name: 'Verify and continue' }).click()
-    await expect(page.getByText('That code is not right.', { exact: false })).toBeVisible()
+    const verifies = []
+    page.on('request', (request) => {
+      if (request.url().endsWith('/api/auth/sign-in/verify')) verifies.push(request.postDataJSON().code)
+    })
+    await page.keyboard.type('111111')
+    await expect(page.getByRole('status').filter({ hasText: 'Incorrect code. 4 tries left.' })).toBeVisible()
+    await expect(page.getByLabel('Verification code')).toBeFocused()
     await expect(page).toHaveURL(/\/login/)
 
-    await page.getByLabel('Verification code').fill(LOGIN_CODE)
-    await page.getByRole('button', { name: 'Verify and continue' }).click()
+    // The wrong digits are selected, so typing the right code replaces them.
+    await page.keyboard.type(LOGIN_CODE)
     await expect(page).toHaveURL(/\/dashboard/)
+    expect(verifies).toEqual(['111111', LOGIN_CODE])
+  })
+
+  test('a pasted code sends one verify and signs in', async ({ page, mockApi }) => {
+    mockApi.logout()
+    mockApi.requireLoginCode()
+    await page.goto('/login')
+
+    await page.getByLabel('Email address').fill('student@purdue.edu')
+    await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery')
+    await page.locator('form').getByRole('button', { name: 'Sign in' }).click()
+    await expect(page.getByRole('heading', { name: 'Enter the code' })).toBeVisible()
+
+    const verifies = []
+    page.on('request', (request) => {
+      if (request.url().endsWith('/api/auth/sign-in/verify')) verifies.push(request.postDataJSON().code)
+    })
+    // insertText is what a paste or the browser's code suggestion puts in the field.
+    await page.keyboard.insertText(`${LOGIN_CODE.slice(0, 3)} ${LOGIN_CODE.slice(3)}`)
+    await expect(page).toHaveURL(/\/dashboard/)
+    expect(verifies).toEqual([LOGIN_CODE])
   })
 
   test('a resend that finds the sign-in timed out goes back to the password form', async ({ page, mockApi }) => {
@@ -130,7 +159,7 @@ test.describe('Authentication', () => {
     await page.getByLabel('Email address').fill('student@purdue.edu')
     await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery')
     await page.locator('form').getByRole('button', { name: 'Sign in' }).click()
-    await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Enter the code' })).toBeVisible()
 
     mockApi.timeOutLoginCode()
     await page.getByRole('button', { name: 'Send a new code' }).click()
