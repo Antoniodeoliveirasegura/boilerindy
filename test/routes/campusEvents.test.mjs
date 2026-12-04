@@ -35,6 +35,9 @@ const BODIES = {
   // Eight teen and adult events of the Central Library's file, fetched on
   // 2026-10-26: downtown rows, read only with CAMPUS_EVENTS_DOWNTOWN on.
   'attend.indypl.org': fixture('campus-events-indypl.ics'),
+  // A made-up answer in Campus Bord's shape: 5 rows planned, read only with
+  // CAMPUS_EVENTS_CAMPUS_BORD on by a run between 11:00 and 17:00 in Indianapolis.
+  'campusbord.com': fixture('campus-events-campusbord.json'),
 }
 const CALENDAR_FILE_HOSTS = ['iuindyjags.com', 'attend.indypl.org']
 const WRSP_NOW = new Date('2026-10-24T21:30:00.000Z')
@@ -52,7 +55,7 @@ function campusEventsTable({ upsert = () => ({ error: null }) } = {}) {
 }
 
 async function withApp(
-  { cronSecret = CRON_SECRET, engageEnabled = false, downtownEnabled = false, libraryEnabled = false, classify = null, table = campusEventsTable(), directory = { ok: true, clubs: [] }, gate, now = NOW, answers = {} } = {},
+  { cronSecret = CRON_SECRET, engageEnabled = false, downtownEnabled = false, libraryEnabled = false, campusBordEnabled = false, classify = null, table = campusEventsTable(), directory = { ok: true, clubs: [] }, gate, now = NOW, answers = {} } = {},
   run,
 ) {
   const supabase = fakeSupabase({ campus_events: table })
@@ -87,6 +90,7 @@ async function withApp(
     engageEnabled,
     downtownEnabled,
     libraryEnabled,
+    campusBordEnabled,
     classify,
     ingestOptions: { fetchImpl, now, sleep: async () => {}, log: { log() {}, error() {}, warn() {} } },
   })
@@ -422,6 +426,28 @@ test('POST ?dryRun=1 with CAMPUS_EVENTS_DOWNTOWN on reads the park once, answers
     const res = await call(`${PATH}?dryRun=1`)
     assert.deepEqual(res.body.sources.map((s) => s.key), ['purdue_events', 'iu_events', 'boilerlink', 'purdueme', 'thespot', 'iu_athletics'])
     assert.deepEqual([...new Set(fetched)], ['events.purdue.edu', 'events.iu.edu', 'purdueme.com', 'iuindyjags.com'])
+  })
+})
+
+test('with CAMPUS_EVENTS_CAMPUS_BORD on, the run in its hours reads Campus Bord once, and the run six hours later not at all', async (t) => {
+  const lines = []
+  t.mock.method(console, 'log', (line) => lines.push(line))
+  await withApp({ campusBordEnabled: true, now: new Date('2026-12-04T18:41:00.000Z') }, async ({ call, fetchedUrls }) => {
+    const res = await call(`${PATH}?dryRun=1`)
+    assert.equal(res.status, 200)
+    assert.equal(res.body.sources.at(-1).key, 'campus_bord')
+    assert.deepEqual(fetchedUrls.filter((url) => new URL(url).hostname === 'campusbord.com'), ['https://campusbord.com/api/event/get/0/100/0'])
+    const rows = res.body.rows.filter((row) => row.source_key === 'campus_bord')
+    assert.equal(rows.length, 5)
+    assert.ok(rows.every((row) => row.source_url.startsWith('https://campusbord.com/event/')))
+  })
+  assert.match(lines.at(-1), / campus_bord=5, \d+ rows in \d+ ms$/)
+
+  await withApp({ campusBordEnabled: true, now: new Date('2026-12-05T00:41:00.000Z') }, async ({ call, fetched }) => {
+    const res = await call(`${PATH}?dryRun=1`)
+    assert.equal(res.status, 200)
+    assert.ok(res.body.sources.every((s) => s.key !== 'campus_bord'))
+    assert.ok(!fetched.includes('campusbord.com'))
   })
 })
 

@@ -9,6 +9,9 @@ The first source beyond campus, White River State Park's events calendar
 (below), is built behind `CAMPUS_EVENTS_DOWNTOWN`, also off by default, with
 README step 49 ([campus-events-ingest.md](campus-events-ingest.md#downtown-events));
 the Central Library's is built behind `CAMPUS_EVENTS_LIBRARY` on top of it.
+Campus Bord, a student-run board of campus events, is built behind
+`CAMPUS_EVENTS_CAMPUS_BORD`, off by default, and read once a day
+([campus-events-ingest.md](campus-events-ingest.md#campus-bord)).
 
 ## The problem
 
@@ -73,7 +76,8 @@ coordinates, cost, tags and the audience.
 The ingest reads every source below every 6 hours
 (`db/supabase-campus-events-ingest.sql`), one page at a time with a second
 between pages. Organizers add and edit events at any hour, so no source has a
-publishing schedule of its own to follow.
+publishing schedule of its own to follow, except Campus Bord: its moderators
+approve the day's new events by 11:00, and its owner asked for one read a day.
 
 ### Purdue's events calendar (Localist), group "Purdue in Indianapolis": on
 
@@ -257,6 +261,29 @@ answered.
   since the file names none.
 - Filter: its coordinates (`near`); every row is `venue_kind` `downtown`,
   labeled "Downtown" under the Downtown pill.
+
+### Campus Bord (campusbord.com): built, off by default
+
+A board where campus clubs and offices post their events and its student
+moderators approve them. Asked first: its owner agreed by 2026-12-04 to its
+approved events being listed here, credited to it and linked to its page there,
+if it is read once a day, after the moderators' 11:00 approvals. Built the same
+day behind `CAMPUS_EVENTS_CAMPUS_BORD`.
+
+- URL: `POST https://campusbord.com/api/event/get/0/100/0`, the board's own
+  "load more" request: every approved event not over yet, soonest first.
+- Read: only by the run that starts between 11:00 and 17:00 in Indianapolis,
+  the 18:41 UTC one, one request.
+- Format: `{ success, events: { "<date>": [{ id, title, org, start, end, date, loc, desc, tags, image }] } }`,
+  the day and times as text on the campus clock ("Dec 4", "7:00 PM").
+- Volume on 2026-12-04: 9 events, December 4 to 14, nearly all from Purdue's
+  clubs and offices.
+- Shown: the title, the time, the place and a blurb cut at 280 characters,
+  under "via Campus Bord" with the link to the event's page; `/events` points
+  clubs to the board's submit page.
+- Ids: the board's own; a series is one title from one organizer.
+- Filter: a campus room or building (`place`), else the board's word (`scope`);
+  West Lafayette or another city drops the listing.
 
 Not chosen yet, each a later change: the other city sources for #30 (the
 Ticketmaster Discovery API needs a key, set aside by the owner's call of

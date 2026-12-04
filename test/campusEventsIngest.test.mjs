@@ -13,12 +13,16 @@ import {
   MAX_PAGES,
   PAGE_DELAY_MS,
   UPSERT_BATCH_SIZE,
+  campusBordListings,
+  campusBordPageUrl,
+  campusHour,
   campusYmd,
   engagePageUrl,
   fetchSourceListings,
   icsListings,
   icsPageUrl,
   inIcsWindow,
+  inReadWindow,
   inTribeWindow,
   isDowntownCheckViolation,
   liveWhalePageUrl,
@@ -27,6 +31,7 @@ import {
   tribePageRunsPastWindow,
   tribePageUrl,
 } from '../src/campusEventsIngest.mjs'
+import { INGEST_SLOT, nextSlotAfter } from '../src/scheduledJobs.mjs'
 import { sourceByKey } from '../src/sharedEvents.mjs'
 import { fakeSupabase, hasCall, operation } from './routes/fakeSupabase.mjs'
 
@@ -759,4 +764,133 @@ test('isDowntownCheckViolation names only the venue_kind CHECK', () => {
   assert.equal(isDowntownCheckViolation({ code: '23514', message: 'violates check constraint "campus_events_category_check"' }), false)
   assert.equal(isDowntownCheckViolation({ code: '23514', message: 'violates check constraint "campus_events_venue_kind_check_old"' }), false)
   assert.equal(isDowntownCheckViolation(null), false)
+})
+
+// ── Campus Bord ─────────────────────────────────────────────────────────────
+
+// A made-up answer in the board's shape, as checked live on 2026-12-04: seven
+// listings over four days, one with times the board left unreadable and one in
+// West Lafayette.
+const CAMPUS_BORD = fixture('campus-events-campusbord.json')
+// The one run a day in the board's hours: 18:41 UTC, 13:41 in Indianapolis.
+const BORD_NOW = new Date('2026-12-04T18:41:00.000Z')
+const BORD_URL = 'https://campusbord.com/api/event/get/0/100/0'
+const bordCalls = (calls) => calls.filter((c) => new URL(c.url).hostname === 'campusbord.com')
+const withBord = () => bySource({ 'campusbord.com': () => json(CAMPUS_BORD) })
+
+test("Campus Bord's request is its page's own load-more call: approved events not over yet, a page of 100", () => {
+  assert.equal(campusBordPageUrl(sourceByKey('campus_bord')), BORD_URL)
+  assert.equal(campusBordPageUrl(sourceByKey('campus_bord'), 1), 'https://campusbord.com/api/event/get/0/100/100')
+})
+
+test("Campus Bord's days and times are campus wall-clock text; an end at or before the start is the next day's", () => {
+  const listings = campusBordListings(CAMPUS_BORD, BORD_NOW)
+  assert.deepEqual(listings.map(({ title, start, end }) => [title, start, end]), [
+    ['Finals Cocoa Break', '2026-12-04T20:00:00.000Z', '2026-12-04T22:00:00.000Z'],
+    // 9:00 PM to 1:00 AM runs past midnight.
+    ['Late Night Robot Build', '2026-12-05T02:00:00.000Z', '2026-12-05T06:00:00.000Z'],
+    // A narrow no-break space before the AM, as a newer ICU writes it.
+    ['Resume Review Drop-In', '2026-12-09T16:00:00.000Z', '2026-12-09T18:00:00.000Z'],
+    ['Board Game Night', '2026-12-09T23:00:00.000Z', '2026-12-10T01:00:00.000Z'],
+    ['Game Swap', null, null],
+    // The board names the year only when it is not the current one.
+    ['Welcome Back Mixer', '2027-01-12T22:00:00.000Z', '2027-01-13T00:00:00.000Z'],
+    ['Engineering Exam Review', '2027-01-12T19:00:00.000Z', '2027-01-12T21:00:00.000Z'],
+  ])
+  assert.deepEqual(listings[1], {
+    id: '5b0e8f3a-2c4d-4e6f-8a1b-3c5d7e9f1a2b',
+    title: 'Late Night Robot Build',
+    org: 'Example Robotics Club',
+    location: 'SL 165',
+    description: 'Bring a laptop; we will wire the drive train.',
+    tags: ['Academic', 'Social', 'Purdue'],
+    start: '2026-12-05T02:00:00.000Z',
+    end: '2026-12-05T06:00:00.000Z',
+  })
+  // In summer the campus clock is four hours behind UTC; noon and half past midnight read right.
+  const july = { success: true, events: { 'Jul 10': [{ id: 'x', title: 'Picnic', date: 'Jul 10', start: '12:00 PM', end: '12:30 AM' }] } }
+  assert.deepEqual(
+    campusBordListings(july, new Date('2026-07-01T18:41:00.000Z')).map(({ start, end }) => [start, end]),
+    [['2026-07-10T16:00:00.000Z', '2026-07-11T04:30:00.000Z']],
+  )
+  assert.deepEqual(campusBordListings({ success: true, events: {} }, BORD_NOW), [])
+  // Anything but the board's answer is no answer.
+  for (const body of [null, {}, { success: false, events: {} }, { success: true }, { success: true, events: [] }]) {
+    assert.equal(campusBordListings(body, BORD_NOW), null)
+  }
+})
+
+test('Campus Bord is read with one POST; a full page reads as incomplete rather than costing a second request', async () => {
+  const source = sourceByKey('campus_bord')
+  const requests = []
+  const answer = (body) => async (url, init) => {
+    requests.push({ url: String(url), init })
+    return json(body)
+  }
+  const read = await fetchSourceListings(source, { fetchImpl: answer(CAMPUS_BORD), now: BORD_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual(requests.map(({ url, init }) => [url, init.method, init.headers.accept]), [[BORD_URL, 'POST', 'application/json']])
+  assert.equal(requests[0].init.headers['user-agent'], 'BoilerIndy campus app (+https://www.boilerindy.app)')
+  assert.deepEqual([read.complete, read.error, read.pages, read.listings.length], [true, null, 1, 7])
+
+  requests.length = 0
+  const cocoa = CAMPUS_BORD.events['Dec 4'][0]
+  const full = { success: true, events: { 'Dec 4': Array.from({ length: 100 }, (_, i) => ({ ...cocoa, id: `id-${i}` })) } }
+  const cut = await fetchSourceListings(source, { fetchImpl: answer(full), now: BORD_NOW, sleep: noSleep, log: quiet })
+  assert.equal(requests.length, 1)
+  assert.deepEqual([cut.complete, cut.error], [false, 'campus_bord has more than 1 page'])
+
+  // Every other source still asks with a GET.
+  requests.length = 0
+  await fetchSourceListings(sourceByKey('purdue_events'), { fetchImpl: answer(LOCALIST), now: NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual(requests.map(({ init }) => init.method), ['GET'])
+})
+
+test('Campus Bord is read only with CAMPUS_EVENTS_CAMPUS_BORD on, and only by the run in its hours', async () => {
+  const inHours = fakeFetch(withBord())
+  const summary = await runCampusEventsIngest({ dryRun: true, campusBordEnabled: true, fetchImpl: inHours.fetchImpl, now: BORD_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual(bordCalls(inHours.calls).map((c) => c.url), [BORD_URL])
+  assert.deepEqual(summary.sources.at(-1), {
+    key: 'campus_bord', enabled: true, ok: true, complete: true, pages: 1, error: null,
+    listings: 7, skipped: 1, keptBy: { place: 3, scope: 2 }, droppedBy: { away: 1 }, merged: 0, rows: 5,
+  })
+  assert.equal(summary.rows.filter((row) => row.source_key === 'campus_bord').length, 5)
+
+  // Off, or on at the day's other three slots: never fetched, and not in the summary.
+  const others = [[false, BORD_NOW], ...['00:41', '06:41', '12:41'].map((hhmm) => [true, new Date(`2026-12-04T${hhmm}:00.000Z`)])]
+  for (const [campusBordEnabled, now] of others) {
+    const { fetchImpl, calls } = fakeFetch(withBord())
+    const run = await runCampusEventsIngest({ dryRun: true, campusBordEnabled, fetchImpl, now, sleep: noSleep, log: quiet })
+    assert.deepEqual(bordCalls(calls), [], now.toISOString())
+    assert.ok(run.sources.every((s) => s.key !== 'campus_bord'), now.toISOString())
+  }
+})
+
+test("a real run in Campus Bord's hours writes and sweeps its rows; the runs between leave them be", async () => {
+  const supabase = database()
+  await runCampusEventsIngest({ client: supabase, campusBordEnabled: true, fetchImpl: fakeFetch(withBord()).fetchImpl, now: BORD_NOW, sleep: noSleep, log: quiet })
+  const rows = upsertedRows(supabase).filter((row) => row.source_key === 'campus_bord')
+  assert.equal(rows.length, 5)
+  assert.ok(rows.every((row) => row.last_seen_at === BORD_NOW.toISOString()))
+  assert.ok(sweptKeys(supabase).includes('campus_bord'))
+
+  const later = database()
+  await runCampusEventsIngest({ client: later, campusBordEnabled: true, fetchImpl: fakeFetch(withBord()).fetchImpl, now: new Date('2026-12-05T00:41:00.000Z'), sleep: noSleep, log: quiet })
+  assert.ok(upsertedRows(later).every((row) => row.source_key !== 'campus_bord'))
+  assert.ok(!sweptKeys(later).includes('campus_bord'))
+})
+
+test("Campus Bord's hours hold exactly one ingest slot on every campus day of the year, the clock changes included", () => {
+  const source = sourceByKey('campus_bord')
+  const reads = []
+  for (let t = nextSlotAfter(Date.UTC(2026, 0, 1), INGEST_SLOT); t < Date.UTC(2027, 0, 1); t = nextSlotAfter(t, INGEST_SLOT)) {
+    if (inReadWindow(source, new Date(t))) reads.push(new Date(t))
+  }
+  const days = reads.map(campusYmd)
+  assert.equal(days.length, 365)
+  assert.equal(new Set(days).size, 365)
+  assert.deepEqual([...new Set(reads.map((date) => date.toISOString().slice(11, 16)))], ['18:41'])
+  // 13:41 in winter, 14:41 in summer.
+  assert.deepEqual([...new Set(reads.map(campusHour))].sort(), [13, 14])
+  // A source with no hours is read by every run.
+  assert.equal(inReadWindow(sourceByKey('purdue_events'), new Date('2026-12-04T06:41:00.000Z')), true)
 })

@@ -1,0 +1,97 @@
+{
+  "success": true,
+  "events": {
+    "Dec 4": [
+      {
+        "id": "9f2b6c1e4d7a8b3c5e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d",
+        "title": "Finals Cocoa Break",
+        "org": "Example Student Council",
+        "start": "3:00 PM",
+        "end": "5:00 PM",
+        "date": "Dec 4",
+        "loc": "Campus Center 450A",
+        "desc": "Hot cocoa and cookies before finals week, free for every student. Bring a friend.",
+        "tags": ["Social", "Food", "Purdue"],
+        "image": "https://example.edu/cocoa.png"
+      },
+      {
+        "id": "5b0e8f3a-2c4d-4e6f-8a1b-3c5d7e9f1a2b",
+        "title": "Late Night Robot Build",
+        "org": "Example Robotics Club",
+        "start": "9:00 PM",
+        "end": "1:00 AM",
+        "date": "Dec 4",
+        "loc": "SL 165",
+        "desc": "Bring a laptop; we will wire the drive train.",
+        "tags": ["Academic", "Social", "Purdue"],
+        "image": ""
+      }
+    ],
+    "Dec 9": [
+      {
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "title": "Resume Review Drop-In",
+        "org": "Example Career Club",
+        "start": "11:00 AM",
+        "end": "1:00 PM",
+        "date": "Dec 9",
+        "loc": "ET 017",
+        "desc": "Bring a printed copy of your resume and get it reviewed by upperclassmen who have interned at engineering and tech firms around the city. We cover formatting, action verbs, how to describe class projects, and how to tailor a resume to a posting. Walk in any time during the session; reviews take about fifteen minutes each, and we will have a sign-up sheet if the line gets long.",
+        "tags": ["Career", "Social"],
+        "image": ""
+      },
+      {
+        "id": "c0ffee00-1111-4222-8333-444455556666",
+        "title": "Board Game Night",
+        "org": "Example Games Club",
+        "start": "6:00 PM",
+        "end": "8:00 PM",
+        "date": "Dec 9",
+        "loc": "Student Lounge",
+        "desc": "Chips and soda on sale at the door. Bring your own deck.",
+        "tags": ["Social", "Food"],
+        "image": ""
+      }
+    ],
+    "Dec 10": [
+      {
+        "id": "d00dfeed-7777-4888-9999-aaaabbbbcccc",
+        "title": "Game Swap",
+        "org": "Example Games Club",
+        "start": "TBA",
+        "end": "TBA",
+        "date": "Dec 10",
+        "loc": "TBA",
+        "desc": "",
+        "tags": [],
+        "image": ""
+      }
+    ],
+    "Jan 12, 2027": [
+      {
+        "id": "e1e2e3e4-f5f6-4071-8283-949596979899",
+        "title": "Welcome Back Mixer",
+        "org": "Example Student Council",
+        "start": "5:00 PM",
+        "end": "7:00 PM",
+        "date": "Jan 12, 2027",
+        "loc": "North Hall Classroom 1107",
+        "desc": "Start the spring term with music and games.",
+        "tags": ["Social", "Music", "Purdue"],
+        "image": ""
+      },
+      {
+        "id": "f00f0000-aaaa-4bbb-8ccc-dddddddddddd",
+        "title": "Engineering Exam Review",
+        "org": "Example Tutoring Club",
+        "start": "2:00 PM",
+        "end": "4:00 PM",
+        "date": "Jan 12, 2027",
+        "loc": "West Lafayette, ARMS 1010",
+        "desc": "",
+        "tags": ["Academic"],
+        "image": ""
+      }
+    ]
+  }
+}

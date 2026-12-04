@@ -7,8 +7,10 @@
 // "indianapolis" category), behind CAMPUS_EVENTS_ENGAGE the Anthology
 // Engage event search on BoilerLink and TheSpot, and behind
 // CAMPUS_EVENTS_DOWNTOWN the first source beyond campus, White River State
-// Park's events calendar (The Events Calendar). This module turns their raw
-// JSON listings into rows for campus_events (db/supabase-campus-events.sql):
+// Park's events calendar (The Events Calendar), and behind
+// CAMPUS_EVENTS_CAMPUS_BORD Campus Bord, a student-run board of campus events,
+// read once a day. This module turns their raw JSON listings into rows for
+// campus_events (db/supabase-campus-events.sql):
 //
 //   - one adapter per platform, each producing the same normalized row;
 //   - dedupe_key `<source_key>:<id>`, or the design doc's hash for a row with
@@ -178,10 +180,36 @@ export const SOURCES = Object.freeze([
     // coordinates, 1.8 km from campus.
     indianapolisScope: true,
   }),
+  // Last, so an event an official calendar or BoilerLink lists too keeps that
+  // source's row.
+  Object.freeze({
+    key: 'campus_bord',
+    platform: 'campusbord',
+    label: 'Campus Bord (campusbord.com)',
+    origin: 'https://campusbord.com',
+    engage: false,
+    // Read only with CAMPUS_EVENTS_CAMPUS_BORD on. Its owner agreed by
+    // 2026-12-04 to its approved events being listed here, each credited to it
+    // and linked to its page there, if it is read once a day: its moderators
+    // approve the day's new events by 11:00. So only a run that starts between
+    // 11:00 and 17:00 on the campus clock reads it (readWindow), which with
+    // INGEST_SLOT is the 18:41 UTC run alone.
+    campusBord: true,
+    readWindow: Object.freeze({ fromHour: 11, toHour: 17 }),
+    // The agreement covers the title, the time, the place and a short blurb,
+    // the rest staying on the board; and its text shows only under its own
+    // label and link, so it never fills another source's row (collapseDuplicates).
+    descriptionMax: 280,
+    creditedText: true,
+    // The board's events are the campus's clubs and offices, so a listing with
+    // nothing to place it ("North Hall Classroom 1107") is taken at its word.
+    indianapolisScope: true,
+  }),
 ])
 
 /** The keys of the downtown sources, which CAMPUS_EVENTS_DOWNTOWN turns on. */
 export const DOWNTOWN_SOURCE_KEYS = Object.freeze(SOURCES.filter((source) => source.downtown).map((source) => source.key))
+const CREDITED_TEXT_KEYS = new Set(SOURCES.filter((source) => source.creditedText).map((source) => source.key))
 
 export function sourceByKey(key) {
   return SOURCES.find((source) => source.key === key) || null
@@ -483,7 +511,7 @@ function buildEvent(source, listing) {
   const title = clean(listing.title)
   const startsAt = isoOrNull(listing.startsAt)
   if (!title || !startsAt) return null
-  const description = truncate(clean(listing.description), DESCRIPTION_MAX) || null
+  const description = truncate(clean(listing.description), source.descriptionMax ?? DESCRIPTION_MAX) || null
   const location = clean(listing.location) || null
   const point = coordinates(listing.lat, listing.lon)
 
@@ -868,6 +896,53 @@ export function normalizeIcsEvent(raw, source) {
   })
 }
 
+// ── Campus Bord ─────────────────────────────────────────────────────────────
+
+// The board's tags that say what kind of event it is, in this order: the
+// specific ones before Social, which most listings carry. Food says nothing
+// about the kind, Purdue and IU only the school.
+const CAMPUS_BORD_CATEGORY = [
+  ['career', 'career'],
+  ['academic', 'academic'],
+  ['sport', 'sports_fitness'],
+  ['cultural', 'arts_culture'],
+  ['art', 'arts_culture'],
+  ['music', 'arts_culture'],
+  ['social', 'social'],
+]
+
+/**
+ * A Campus Bord listing, as src/campusEventsIngest.mjs reads it out of the
+ * board's answer (campusBordListings: `id`, `title`, `org`, `location`,
+ * `description`, `tags`, and `start` and `end` as ISO), to a row keyed by its
+ * id and linked to its page on the board. A series is one title from one
+ * organizer. The Food tag together with "free" in the text counts as free
+ * food, but only as a rule Jev's answer replaces, never as the source's own
+ * word: food may be sold at a free event. Null without a title or a start.
+ */
+export function normalizeCampusBordEvent(raw, source = sourceByKey('campus_bord')) {
+  if (!raw || typeof raw !== 'object' || !source) return null
+  const id = String(raw.id ?? '').trim()
+  const title = clean(raw.title)
+  const description = clean(raw.description)
+  const tags = toArray(raw.tags).map((tag) => foldText(clean(tag)))
+  return buildEvent(source, {
+    externalUid: id,
+    title,
+    description,
+    location: raw.location,
+    startsAt: raw.start,
+    endsAt: raw.end,
+    allDay: false,
+    sourceUrl: id ? `${source.origin}/event/${encodeURIComponent(id)}` : null,
+    category: CAMPUS_BORD_CATEGORY.find(([tag]) => tags.includes(tag))?.[1] ?? null,
+    freeFood: hasFreeFood(title, description) || (tags.includes('food') && /\bfree\b/i.test(`${title} ${description}`)),
+    sourceFreeFood: false,
+    openToAll: MEMBERS_ONLY_RE.test(title) ? false : null,
+    seriesGroup: `org:${foldText(clean(raw.org))}`,
+  })
+}
+
 /** One raw listing from a source to its rows (Localist gives one per occurrence). */
 export function normalizeListing(source, raw, { isIndianapolisOrg } = {}) {
   if (source.platform === 'localist') return normalizeLocalistEvent(raw, source)
@@ -880,7 +955,9 @@ export function normalizeListing(source, raw, { isIndianapolisOrg } = {}) {
           ? normalizeTribeEvent(raw, source)
           : source.platform === 'ics'
             ? normalizeIcsEvent(raw, source)
-            : null
+            : source.platform === 'campusbord'
+              ? normalizeCampusBordEvent(raw, source)
+              : null
   return built ? [built] : []
 }
 
@@ -1089,7 +1166,9 @@ export function duplicateView(row) {
  * in it, so the third listing of Purdue's concert joins by the copy it
  * resembles. The organization_key it takes keeps a club's event on the list
  * of a student who follows the club when Purdue's calendar lists the same
- * event. `collapsed` says which row each one went into, and why.
+ * event. A source with `creditedText` (Campus Bord) lends no description: its
+ * text is shown only on its own rows, under its label and link. `collapsed`
+ * says which row each one went into, and why.
  */
 export function collapseDuplicates(rows, order = SOURCES.map((source) => source.key)) {
   const rank = (row) => {
@@ -1137,7 +1216,7 @@ export function collapseDuplicates(rows, order = SOURCES.map((source) => source.
       collapsed.push({ kept: copies[0].dedupe_key, dropped: other.dedupe_key, title: copies[0].title, why: reasons[index] })
       winner = {
         ...winner,
-        description: winner.description ?? other.description,
+        description: winner.description ?? (CREDITED_TEXT_KEYS.has(other.source_key) ? null : other.description),
         ends_at: winner.ends_at ?? other.ends_at,
         location: winner.location ?? other.location,
         category: winner.category ?? other.category,
