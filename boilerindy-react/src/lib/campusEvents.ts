@@ -102,11 +102,14 @@ export type EventSourceCount = { id: EventSource; label: string; count: number }
 // TheSpot and the Jaguars' home games IU's. White River State Park's calendar
 // and the Central Library's are no school's: their rows are downtown (issue
 // #30), with a pill of their own so a museum night never reads as a campus
-// event.
+// event. Campus Bord, a student-run board, lists Purdue's clubs so far.
+// shortcut: a Campus Bord listing tagged IU would still read as Purdue's, map
+// it by its tag once the board carries IU's events.
 const SCHOOL_BY_SOURCE_KEY: Record<string, EventSource> = {
   purdue_events: 'purdue',
   boilerlink: 'purdue',
   purdueme: 'purdue',
+  campus_bord: 'purdue',
   iu_events: 'iu',
   thespot: 'iu',
   iu_athletics: 'iu',

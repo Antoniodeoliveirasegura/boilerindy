@@ -13,7 +13,8 @@
 //
 // The downtown sources (White River State Park) are read only with
 // CAMPUS_EVENTS_DOWNTOWN on, and a real run before README step 49 leaves them
-// out with one log line (leaveOutDowntownWithoutStep49).
+// out with one log line (leaveOutDowntownWithoutStep49). Campus Bord is read
+// only with CAMPUS_EVENTS_CAMPUS_BORD on, and once a day (inReadWindow).
 
 import ical from 'node-ical'
 import { queryError, retryOnceIfTransient } from './cronTick.mjs'
@@ -30,8 +31,10 @@ export const PAGE_TIMEOUT_MS = 20_000
 // Today's volumes are 1, 7 and 13 pages (Localist, LiveWhale, BoilerLink).
 // The Events Calendar is read as its one robots-allowed page (tribePageUrl),
 // which is all of the window while it runs past it (tribePageRunsPastWindow),
-// and a calendar file is one file.
-export const MAX_PAGES = Object.freeze({ localist: 10, livewhale: 20, engage: 30, tribe: 1, ics: 1 })
+// and a calendar file is one file. Campus Bord, which asked to be read once a
+// day, gets one request: 9 events on 2026-12-04, and a board of PAGE_SIZE or
+// more reads as incomplete rather than costing a second one.
+export const MAX_PAGES = Object.freeze({ localist: 10, livewhale: 20, engage: 30, tribe: 1, ics: 1, campusbord: 1 })
 export const UPSERT_BATCH_SIZE = 500
 const USER_AGENT = 'BoilerIndy campus app (+https://www.boilerindy.app)'
 const CAMPUS_TIME_ZONE = 'America/Indiana/Indianapolis'
@@ -44,6 +47,23 @@ export function campusYmd(date) {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: CAMPUS_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date)
   const part = (type) => parts.find((p) => p.type === type)?.value
   return `${part('year')}-${part('month')}-${part('day')}`
+}
+
+/** The hour on the campus clock, 0 to 23. */
+export function campusHour(date) {
+  return Number(new Intl.DateTimeFormat('en-US', { timeZone: CAMPUS_TIME_ZONE, hourCycle: 'h23', hour: 'numeric' }).format(date))
+}
+
+/**
+ * Whether a run starting at `now` reads the source: always, unless the source
+ * has a `readWindow`, the campus hours it may be read in. Campus Bord's, 11:00
+ * to 17:00, holds one ingest slot a day (INGEST_SLOT in src/scheduledJobs.mjs):
+ * 18:41 UTC, which is 13:41 in winter and 14:41 in summer.
+ */
+export function inReadWindow(source, now) {
+  if (!source.readWindow) return true
+  const hour = campusHour(now)
+  return hour >= source.readWindow.fromHour && hour < source.readWindow.toHour
 }
 
 // ── Page URLs, as verified on 2026-10-17, LiveWhale's on 2026-10-26 ─────────
@@ -219,6 +239,62 @@ export function inIcsWindow(raw, source, now) {
   return Date.parse(end) >= Date.parse(campusWallClockToIso(`${campusYmd(now)} 00:00:00`)) && Date.parse(raw.start) <= now.getTime() + source.days * DAY_MS
 }
 
+/**
+ * Campus Bord's own "load more" request, which its page sends as a POST: its
+ * approved events not over yet, soonest first, starting after 0 (so any
+ * start), PAGE_SIZE of them after the first `index * PAGE_SIZE`.
+ */
+export function campusBordPageUrl(source, index = 0) {
+  return new URL(`/api/event/get/0/${PAGE_SIZE}/${index * PAGE_SIZE}`, source.origin).toString()
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+// "Dec 4", or "Jan 5, 2027" for a year other than the current one.
+const CAMPUS_BORD_DAY_RE = /^([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))?$/
+// "7:00 PM". A newer ICU puts a narrow no-break space before the PM, which \s matches.
+const CAMPUS_BORD_TIME_RE = /^(\d{1,2}):(\d{2})\s*([AP])M$/i
+
+// A time of day ("7:00 PM") on [year, month, day], `later` days on, as ISO.
+function campusBordInstant([year, month, day], time, later = 0) {
+  const clock = CAMPUS_BORD_TIME_RE.exec(String(time ?? '').trim())
+  if (!clock) return null
+  const date = new Date(Date.UTC(year, month - 1, day + later)).toISOString().slice(0, 10)
+  const hour = (Number(clock[1]) % 12) + (clock[3].toUpperCase() === 'P' ? 12 : 0)
+  return campusWallClockToIso(`${date} ${pad2(hour)}:${clock[2]}:00`)
+}
+
+/**
+ * Campus Bord's answer, `{ success, events: { "<date>": [listing, ...] } }`,
+ * as plain listings for normalizeCampusBordEvent in src/sharedEvents.mjs:
+ * `id`, `title`, `org`, `location`, `description`, `tags`, and `start` and
+ * `end` as ISO (null when unreadable). Null for anything else.
+ *
+ * The board writes a listing's day and times as text on the campus clock:
+ * `date` "Dec 4", with the year ("Jan 5, 2027") only when it is not the
+ * current one, which at the hours the board is read is the campus year of
+ * `now`; `start` and `end` "7:00 PM". An end at or before the start is the
+ * next day's ("9:00 PM" to "1:00 AM").
+ *
+ * shortcut: the text carries no end date, and the board dates an event under
+ * way since an earlier day as today, so a listing spanning days reads as one
+ * day, today's while it runs; upgrade if the board ever answers the epoch
+ * milliseconds it stores.
+ */
+export function campusBordListings(body, now) {
+  const events = body?.success === true ? body.events : null
+  if (!events || typeof events !== 'object' || Array.isArray(events)) return null
+  const thisYear = Number(campusYmd(now).slice(0, 4))
+  return Object.values(events).filter(Array.isArray).flat().map((raw) => {
+    const day = CAMPUS_BORD_DAY_RE.exec(String(raw?.date ?? '').trim())
+    const month = day ? MONTHS.indexOf(day[1]) + 1 : 0
+    const ymd = month > 0 ? [Number(day[3] ?? thisYear), month, Number(day[2])] : null
+    const start = ymd ? campusBordInstant(ymd, raw.start) : null
+    let end = ymd ? campusBordInstant(ymd, raw.end) : null
+    if (start && end && end <= start) end = campusBordInstant(ymd, raw.end, 1)
+    return { id: raw?.id, title: raw?.title, org: raw?.org, location: raw?.loc, description: raw?.desc, tags: raw?.tags, start, end }
+  })
+}
+
 // Per platform: the URL of page `index` (from 0), and what a page body holds.
 // `read` (given the body, the index, the source and the run's time) answers
 // null for a body that is not the platform's JSON (or, for a `text` platform,
@@ -274,6 +350,16 @@ const PLATFORMS = {
     },
     keep: inIcsWindow,
   },
+  // Campus Bord: one POST for every approved event not over yet. A full page
+  // asks for more, which MAX_PAGES.campusbord turns into an incomplete read.
+  campusbord: {
+    method: 'POST',
+    url: (source, index) => campusBordPageUrl(source, index),
+    read: (body, index, source, now) => {
+      const items = campusBordListings(body, now)
+      return items ? { items, more: items.length >= PAGE_SIZE } : null
+    },
+  },
 }
 
 /**
@@ -293,7 +379,7 @@ export async function fetchSourceListings(
     if (index > 0) await sleep(pageDelayMs)
     const url = platform.url(source, index, now)
     let body
-    const init = { headers: { accept: platform.accept || 'application/json', 'user-agent': USER_AGENT } }
+    const init = { method: platform.method || 'GET', headers: { accept: platform.accept || 'application/json', 'user-agent': USER_AGENT } }
     try {
       body = await retryOnceIfTransient(
         `[campus-events] ${source.key} page ${index + 1}`,
@@ -455,6 +541,11 @@ async function leaveOutDowntownWithoutStep49(client, rows, { summary, fetched, r
  * as well the Central Library's; off, they are neither fetched nor in the
  * summary, so the run is the one before they existed. A real run before README
  * step 49 leaves them out (leaveOutDowntownWithoutStep49).
+ *
+ * `campusBordEnabled` (CAMPUS_EVENTS_CAMPUS_BORD) adds Campus Bord, read only
+ * by a run that starts between 11:00 and 17:00 on the campus clock
+ * (inReadWindow), so once a day as its owner asked. Any other run neither
+ * fetches it nor names it in its summary, and leaves its rows as they are.
  */
 export async function runCampusEventsIngest({
   client,
@@ -462,6 +553,7 @@ export async function runCampusEventsIngest({
   engageEnabled = false,
   downtownEnabled = false,
   libraryEnabled = false,
+  campusBordEnabled = false,
   clubs = [],
   classify = null,
   fetchImpl = globalThis.fetch,
@@ -476,8 +568,13 @@ export async function runCampusEventsIngest({
 
   const engage = enabledEngageSources(engageEnabled)
   // The sources this run reads at all: a downtown one needs CAMPUS_EVENTS_DOWNTOWN,
-  // the library CAMPUS_EVENTS_LIBRARY too.
-  const switchedOn = (source) => (downtownEnabled || !source.downtown) && (libraryEnabled || !source.library)
+  // the library CAMPUS_EVENTS_LIBRARY too, and Campus Bord CAMPUS_EVENTS_CAMPUS_BORD
+  // and a run in its hours.
+  const switchedOn = (source) =>
+    (downtownEnabled || !source.downtown) &&
+    (libraryEnabled || !source.library) &&
+    (campusBordEnabled || !source.campusBord) &&
+    inReadWindow(source, now)
   const fetched = new Map()
   for (const source of SOURCES) {
     if (source.engage && !engage.has(source.key)) continue

@@ -162,6 +162,10 @@ function getRecsCacheKey(userId: string | undefined) {
 // with no message). The chat panel says the same.
 const ASSISTANT_UNREACHABLE = "Couldn't reach the assistant right now. Try again in a moment."
 
+// Where a club posts an event to Campus Bord, the student-run board the server
+// reads once a day with CAMPUS_EVENTS_CAMPUS_BORD on.
+const CAMPUS_BORD_SUBMIT_URL = 'https://campusbord.com/create'
+
 type AssistantAnswer = { reply: string } | { error: string }
 
 // The picks from an /api/assistant response, or the message to show instead.
@@ -323,6 +327,8 @@ export default function Events() {
 
   const hasNoSources = onboarding?.linkedSourceCount === 0
   const selectedListing = selectedItem ? listingLink(selectedItem) : null
+  // The board's own rows are what turn its pointer on, so the server's switch does too.
+  const listsCampusBord = items.some((item) => item.shared && item.sourceKey === 'campus_bord')
 
   return (
     <div className="page">
@@ -719,6 +725,18 @@ export default function Events() {
             )}
           </div>
         </div>
+      )}
+
+      {/* Campus Bord's events are listed with its owner's agreement, which
+          asked for a way back to the board so clubs know where to post. */}
+      {listsCampusBord && (
+        <p className="mt-6 text-[12px] leading-relaxed text-[var(--color-txt-3)]" data-campus-bord-submit>
+          Hosting an event?{' '}
+          <a href={CAMPUS_BORD_SUBMIT_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-[var(--color-txt-1)]">
+            Submit it to Campus Bord
+          </a>
+          , a student-run board of campus events. The events it approves show up here within a day.
+        </p>
       )}
     </div>
   )

@@ -52,7 +52,9 @@ export const PUBLIC_FREE_FOOD_MAX_ROWS = 500
 // listings say so: whether they are open to Purdue students is the owner's
 // call on #30, so they read as IU events until it is made. IU Indy athletics'
 // home games read as the Jaguars'. White River State Park's read as Downtown,
-// so a museum night never reads as a campus event.
+// so a museum night never reads as a campus event. Campus Bord's read "via
+// Campus Bord", the credit its owner agreed to, beside each row's link to its
+// page on the board.
 export const SOURCE_LABELS = Object.freeze({
   purdue_events: 'Purdue event',
   iu_events: 'IU event',
@@ -62,6 +64,7 @@ export const SOURCE_LABELS = Object.freeze({
   iu_athletics: 'Jaguars (IU)',
   wrsp_events: 'Downtown',
   indypl_central: 'Downtown',
+  campus_bord: 'via Campus Bord',
 })
 
 /**

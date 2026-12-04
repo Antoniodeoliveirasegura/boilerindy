@@ -46,7 +46,7 @@ adds `shared=1` to its read (a change in `boilerindy-app`).
 | Rule | Detail |
 |---|---|
 | Not over | Its end, or for an all-day row with no end the end of its day, or else its start, is now or later. A row still running from an earlier day (a gallery exhibit) is listed under Today, its clock line saying until when, and the details card "On now · until ...". Both pages now treat the student's own rows the same way, so an event in progress stays listed until it ends. |
-| Fresh | Written by the ingest within the last 26 hours: four missed 6-hourly runs and two hours' grace. An older row belongs to a source that has been failing for a day, and may have been cancelled or moved since. |
+| Fresh | Written by the ingest within the last 26 hours: four missed 6-hourly runs and two hours' grace. An older row belongs to a source that has been failing for a day, and may have been cancelled or moved since. Campus Bord, read once a day, has no runs to spare: one missed read hides its rows until the next day's ([Campus Bord](#campus-bord)). |
 | Reachable | `venue_kind` is not `west_lafayette` or `elsewhere` (Mackey Arena, an Indianapolis club's away game). `online` and `unknown` are listed, and `downtown` too while `CAMPUS_EVENTS_DOWNTOWN` is on ([Downtown events](#downtown-events)). |
 | Open | `open_to_all` is not `false` (a practice, a rehearsal, an officer meeting, and with Jev on an event for staff or instructors). `NULL` is listed. |
 | Once per series | One row per `series_key`, its next occurrence, so a weekly class is listed once. |
@@ -59,7 +59,7 @@ http(s) only. The labels are `SOURCE_LABELS` in `src/campusEventsFeed.mjs`:
 "Purdue event", "IU event", "BoilerLink", "Purdue ME" for PurdueME's calendar,
 "TheSpot (IU)", "Jaguars (IU)" for IU Indy athletics' home games and, for the
 downtown sources' listings (White River State Park, the Central Library),
-"Downtown". IU Indianapolis's
+"Downtown", and "via Campus Bord" for Campus Bord's. IU Indianapolis's
 own listings are open to Purdue Indianapolis students (the owner's call on #30,
 2026-10-18) and keep the "IU event" label to say where they come from. A shared
 row's id is `campus:` and the table's id, so
@@ -83,7 +83,7 @@ Faculty Crossing's writing session no longer reach the table; see
 `docs/campus-events-ingest.md`).
 
 Both pages filter by source once their rows come from two sources or more:
-All sources, Purdue (Purdue's calendar, BoilerLink and PurdueME), IU (IU's
+All sources, Purdue (Purdue's calendar, BoilerLink, PurdueME and Campus Bord), IU (IU's
 calendar, TheSpot and the Jaguars' home games) and My calendar (the student's own rows),
 each pill with its count, by
 `sourceKey` (`components/EventSourceFilter.tsx`, `lib/campusEvents.ts`). Events
@@ -186,6 +186,24 @@ label and pill, and every rule below applies to them alike.
   `/free-food` shows it too, beside All sources, Purdue and IU.
 - A client that does not know `wrsp_events` (the native app until it maps the
   key) lists the rows under All sources only, as it does any unknown source.
+
+## Campus Bord
+
+Campus Bord's rows (`source_key` `campus_bord`), which the ingest reads once a
+day with `CAMPUS_EVENTS_CAMPUS_BORD` on
+([campus-events-ingest.md](campus-events-ingest.md#campus-bord)), are listed by
+every rule above, with the credit and the link its owner agreed to:
+
+- Every row reads "via Campus Bord" and links to its page on the board ("View
+  on campusbord.com" on the details card). The description is the board's
+  blurb, at most 280 characters.
+- The website files them under the Purdue pill (`lib/campusEvents.ts`): the
+  board lists Purdue's clubs so far. The native app lists them under All
+  sources until it maps the key.
+- While any of its rows is listed, `/events` ends with a line pointing clubs to
+  the board: "Hosting an event? Submit it to Campus Bord", linking to
+  `https://campusbord.com/create`. With the switch off the rows, and the line,
+  go within 26 hours.
 
 ## When the read fails
 
