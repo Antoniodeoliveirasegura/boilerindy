@@ -443,11 +443,11 @@ test('with CAMPUS_EVENTS_CAMPUS_BORD on, the run in its hours reads Campus Bord 
   })
   assert.match(lines.at(-1), / campus_bord=5, \d+ rows in \d+ ms$/)
 
-  await withApp({ campusBordEnabled: true, now: new Date('2026-12-05T00:41:00.000Z') }, async ({ call, fetched }) => {
+  await withApp({ campusBordEnabled: true, now: new Date('2026-12-05T00:41:00.000Z') }, async ({ call, fetchedUrls }) => {
     const res = await call(`${PATH}?dryRun=1`)
     assert.equal(res.status, 200)
     assert.ok(res.body.sources.every((s) => s.key !== 'campus_bord'))
-    assert.ok(!fetched.includes('campusbord.com'))
+    assert.deepEqual(fetchedUrls.filter((url) => new URL(url).hostname === 'campusbord.com'), [])
   })
 })
 
