@@ -12,9 +12,10 @@ nodeLinker: hoisted
 # @eslint/config-array and @typescript-eslint/typescript-estree for
 # minimatch ^10; eslint-plugin-jsx-a11y for minimatch ^3. Drop an entry once
 # its parents accept the patched major (SECURITY.md, Dependency status).
+# minimatch's floor is 11.0.7 for alert 49 (GHSA-cf2h-pxjq-68xw: 11.0.0 to 11.0.6).
 overrides:
   glob: ^14.0.2
-  minimatch: ^11.0.1
+  minimatch: ^11.0.7
 # minimatch 9 and up export no default, which eslint-plugin-jsx-a11y 6.10.2
 # reads in two util files, so under the minimatch override
 # label-has-associated-control crashed the lint step. The patch reads the named
