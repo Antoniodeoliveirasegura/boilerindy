@@ -210,9 +210,11 @@ open. About 15 minutes:
 lines), working sign-ins and a green UptimeRobot monitor.
 
 **Rolling back**, in the first hours: unset both variables on Render, and the
-API reads Supabase again at once. If Supabase's Data API has been switched off
-since (Integrations, Data API), switch it back on first, or those reads fail
-too. Rows written to the instance since the cutover are not on Supabase: copy
+API reads Supabase again at once. First, in Supabase's Data API (Integrations,
+Data API), check it is switched on and expose `public` again under Settings, or
+those reads fail too: since 2026-12-05 it exposes only an empty `api` schema,
+which keeps its PostgREST from logging `schema "pg_pgrst_no_exposed_schemas"
+does not exist` every 30 seconds. Rows written to the instance since the cutover are not on Supabase: copy
 the changed tables back (`pg_dump --data-only` through the tunnel) before
 leaving it for good.
 
