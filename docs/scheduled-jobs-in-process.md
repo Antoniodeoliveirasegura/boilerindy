@@ -9,7 +9,9 @@ the push ticks do behind `PUSH_TICKS_IN_PROCESS`
 Once both switches are on and their jobs paused, pg_cron only runs SQL inside
 the database and no running job carries `PUSH_CRON_SECRET`. The same switch
 runs a Supabase Auth call every 6 hours that keeps the Supabase project from
-being paused for inactivity ([the Supabase keep-alive](#the-supabase-keep-alive)).
+being paused for inactivity ([the Supabase keep-alive](#the-supabase-keep-alive)),
+and with `CAMPUS_EVENTS_CAMPUS_BORD` on, Campus Bord's one read a day
+([Campus Bord's daily read](#campus-bords-daily-read)).
 
 ## What runs when
 
@@ -18,8 +20,9 @@ being paused for inactivity ([the Supabase keep-alive](#the-supabase-keep-alive)
 | Calendar re-sync | `boilerindy-source-resync` (32), job 3 in production | minute 17 of every hour (`17 * * * *`) | `POST /api/internal/sources/resync` |
 | Campus events ingest | `boilerindy-campus-events-ingest` (44), job 4 in production | 00:41, 06:41, 12:41 and 18:41 (`41 */6 * * *`) | `POST /api/internal/campus-events/ingest` |
 | Supabase keep-alive | none | 05:23, 11:23, 17:23 and 23:23 (`23 5,11,17,23 * * *`) | none: one Supabase Auth read, `auth.admin.listUsers` |
+| Campus Bord's daily read, with `CAMPUS_EVENTS_CAMPUS_BORD` on | none | 11:15 in Indianapolis: 16:15 in winter, 15:15 in summer | none: `router.readCampusBord`, which admins also reach from `POST /api/admin/campus-bord/read` |
 
-With the switch on, the server starts all three once it is listening
+With the switch on, the server starts them once it is listening
 (`startScheduledJobs` in `src/scheduledJobs.mjs`, on the runners
 `createSourcesRouter` and `createCampusEventsRouter` expose as
 `router.runResync` and `router.runIngest`, and the server's Supabase client
@@ -31,6 +34,9 @@ logs one line when they start:
 ```text
 [scheduled-jobs] in-process re-sync, ingest and keep-alive on: the source re-sync at minute 17 of every hour, next 11:17 UTC; the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next 12:41 UTC; the Supabase Auth keep-alive at 05:23, 11:23, 17:23 and 23:23 UTC, next 11:23 UTC
 ```
+
+With `CAMPUS_EVENTS_CAMPUS_BORD` on, the line ends with
+`; Campus Bord's daily read at 11:15 in Indianapolis, next 16:15 UTC`.
 
 Why:
 
@@ -120,6 +126,25 @@ pauses a project. If that email comes, open the project in the Supabase
 dashboard, which counts as activity, and run the keep-alive more often
 (`KEEP_ALIVE_SLOT` in `src/scheduledJobs.mjs`). A paused project can be
 resumed from the dashboard for up to a year.
+
+## Campus Bord's daily read
+
+Campus Bord's owner asked for one read a day, after its moderators approve
+the day's new events by 11:00 ([campus-events-ingest.md](campus-events-ingest.md#campus-bord)).
+So with `CAMPUS_EVENTS_CAMPUS_BORD` on, a fourth timer starts a full ingest
+with Campus Bord in it at 11:15 on the campus clock, through the same lock as
+the 6-hourly runs, which never read the board. Its slot follows the campus
+clock across the clock changes (`nextCampusClockTime` in
+`src/campusEventsIngest.mjs`), so it is 16:15 UTC in winter and 15:15 in
+summer.
+
+The router decides whether the read runs (`readCampusBord` in
+`src/routes/campusEvents.mjs`): not before 11:15, and not once a read has
+succeeded that day. A deploy across 11:15 misses the slot, and a read can fail;
+either way an admin presses Read now on the admin overview's Campus Bord card,
+which the same rule guards. The read logs its run line, and a timer's read the
+router refused logs
+`[campus-events] Campus Bord's daily read: skipped. <why>`.
 
 ## Checking it
 

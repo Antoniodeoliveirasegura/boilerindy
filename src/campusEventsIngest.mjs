@@ -14,7 +14,8 @@
 // The downtown sources (White River State Park) are read only with
 // CAMPUS_EVENTS_DOWNTOWN on, and a real run before README step 49 leaves them
 // out with one log line (leaveOutDowntownWithoutStep49). Campus Bord is read
-// only with CAMPUS_EVENTS_CAMPUS_BORD on, and once a day (inReadWindow).
+// only by a run that asks for it (campusBordEnabled), which
+// src/routes/campusEvents.mjs allows once a day.
 
 import ical from 'node-ical'
 import { queryError, retryOnceIfTransient } from './cronTick.mjs'
@@ -49,21 +50,20 @@ export function campusYmd(date) {
   return `${part('year')}-${part('month')}-${part('day')}`
 }
 
-/** The hour on the campus clock, 0 to 23. */
-export function campusHour(date) {
-  return Number(new Intl.DateTimeFormat('en-US', { timeZone: CAMPUS_TIME_ZONE, hourCycle: 'h23', hour: 'numeric' }).format(date))
-}
-
 /**
- * Whether a run starting at `now` reads the source: always, unless the source
- * has a `readWindow`, the campus hours it may be read in. Campus Bord's, 11:00
- * to 17:00, holds one ingest slot a day (INGEST_SLOT in src/scheduledJobs.mjs):
- * 18:41 UTC, which is 13:41 in winter and 14:41 in summer.
+ * The first instant strictly after `afterMs`, in epoch milliseconds, at which
+ * the campus clock reads `hour`:`minute`. For CAMPUS_BORD_READ_AT, 11:15, that
+ * is 16:15 UTC in winter and 15:15 UTC in summer.
  */
-export function inReadWindow(source, now) {
-  if (!source.readWindow) return true
-  const hour = campusHour(now)
-  return hour >= source.readWindow.fromHour && hour < source.readWindow.toHour
+export function nextCampusClockTime(afterMs, { hour, minute }) {
+  const clock = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00`
+  let ymd = campusYmd(new Date(afterMs))
+  for (;;) {
+    const at = Date.parse(campusWallClockToIso(`${ymd}T${clock}`))
+    if (at > afterMs) return at
+    // The next date by the calendar, not 24 hours on, which a 23-hour day would skip past.
+    ymd = new Date(Date.parse(`${ymd}T12:00:00Z`) + DAY_MS).toISOString().slice(0, 10)
+  }
 }
 
 // ── Page URLs, as verified on 2026-10-17, LiveWhale's on 2026-10-26 ─────────
@@ -542,10 +542,10 @@ async function leaveOutDowntownWithoutStep49(client, rows, { summary, fetched, r
  * summary, so the run is the one before they existed. A real run before README
  * step 49 leaves them out (leaveOutDowntownWithoutStep49).
  *
- * `campusBordEnabled` (CAMPUS_EVENTS_CAMPUS_BORD) adds Campus Bord, read only
- * by a run that starts between 11:00 and 17:00 on the campus clock
- * (inReadWindow), so once a day as its owner asked. Any other run neither
- * fetches it nor names it in its summary, and leaves its rows as they are.
+ * `campusBordEnabled` adds Campus Bord to this run. Its owner asked for one
+ * read a day, so the router asks for it only then (readCampusBord in
+ * src/routes/campusEvents.mjs). Any other run neither fetches it nor names it
+ * in its summary, and leaves its rows as they are.
  */
 export async function runCampusEventsIngest({
   client,
@@ -568,13 +568,11 @@ export async function runCampusEventsIngest({
 
   const engage = enabledEngageSources(engageEnabled)
   // The sources this run reads at all: a downtown one needs CAMPUS_EVENTS_DOWNTOWN,
-  // the library CAMPUS_EVENTS_LIBRARY too, and Campus Bord CAMPUS_EVENTS_CAMPUS_BORD
-  // and a run in its hours.
+  // the library CAMPUS_EVENTS_LIBRARY too, and Campus Bord a run that asks for it.
   const switchedOn = (source) =>
     (downtownEnabled || !source.downtown) &&
     (libraryEnabled || !source.library) &&
-    (campusBordEnabled || !source.campusBord) &&
-    inReadWindow(source, now)
+    (campusBordEnabled || !source.campusBord)
   const fetched = new Map()
   for (const source of SOURCES) {
     if (source.engage && !engage.has(source.key)) continue

@@ -34,6 +34,13 @@
 // requests each day. It goes through Auth because supabase-js sends Auth to
 // SUPABASE_URL whatever DATA_API_URL says (src/dataApi.mjs), while Supabase's
 // own Data API (/rest/v1/) is to be switched off.
+//
+// With CAMPUS_EVENTS_CAMPUS_BORD on, a fourth job reads Campus Bord once a day,
+// at 11:15 on the campus clock (CAMPUS_BORD_READ_AT): its moderators approve the
+// day's new events by 11:00. The other runs never read it.
+
+import { nextCampusClockTime } from './campusEventsIngest.mjs'
+import { CAMPUS_BORD_READ_AT } from './sharedEvents.mjs'
 
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
@@ -46,6 +53,7 @@ export const KEEP_ALIVE_SLOT = Object.freeze({ everyMs: 6 * HOUR_MS, atMs: 5 * H
 export const RESYNC_LABEL = '[resync] in-process run'
 export const INGEST_LABEL = '[campus-events] in-process run'
 export const KEEP_ALIVE_LABEL = '[keep-alive] Supabase Auth'
+export const CAMPUS_BORD_LABEL = "[campus-events] Campus Bord's daily read"
 
 /**
  * The first slot strictly after `nowMs`, in epoch milliseconds.
@@ -71,6 +79,11 @@ function resyncLine({ status, body } = {}) {
 }
 function ingestLine({ status } = {}) {
   return status === 409 ? 'skipped, a run from the route was still going' : null
+}
+// The read logs its run line; one the router would not start says why (switched
+// off, already read that day, or another run still going).
+function campusBordLine({ status, body } = {}) {
+  return status === 409 ? `skipped. ${body?.error?.message ?? 'Another run was still going.'}` : null
 }
 
 /**
@@ -108,38 +121,40 @@ export async function pingSupabaseAuth({ supabase, log = console, now = Date.now
 }
 
 /**
- * Starts the three jobs on timers that fire at their slots. The re-sync and
- * ingest runners are called with `{ source }`, the label their warnings and
- * errors carry, and resolve to the route's `{ status, body }`; the keep-alive
- * logs its own line (pingSupabaseAuth). A run still going when its next slot
- * comes is skipped, not stacked; one that throws is logged with its label, and
- * the next slot runs as usual. The timers are unref'd, so they never hold the
- * process open on shutdown.
+ * Starts the jobs on timers that fire at their slots. The runners are called
+ * with `{ source, at }`, the label their warnings and errors carry and the
+ * slot's time in epoch milliseconds, and resolve to the route's
+ * `{ status, body }`; the keep-alive logs its own line (pingSupabaseAuth). A
+ * run still going when its next slot comes is skipped, not stacked; one that
+ * throws is logged with its label, and the next slot runs as usual. The timers
+ * are unref'd, so they never hold the process open on shutdown.
  *
  * @param {object}   options
  * @param {Function} options.runResync  the runner createSourcesRouter exposes as `router.runResync`
  * @param {Function} options.runIngest  the runner createCampusEventsRouter exposes as `router.runIngest`
+ * @param {Function} [options.readCampusBord] the read createCampusEventsRouter exposes as
+ *   `router.readCampusBord`, handed in only with CAMPUS_EVENTS_CAMPUS_BORD on
  * @param {object}   options.supabase   the server's client, for the keep-alive
  * @param {object}   [options.log]      console by default
  * @param {Function} [options.now]      Date.now by default
  * @param {Function} [options.schedule] setTimeout by default; the tests hand in a fake
  * @param {Function} [options.cancel]   clearTimeout by default
- * @returns {() => void} stops the three timers
+ * @returns {() => void} stops the timers
  */
-export function startScheduledJobs({ runResync, runIngest, supabase, log = console, now = Date.now, schedule = setTimeout, cancel = clearTimeout }) {
+export function startScheduledJobs({ runResync, runIngest, readCampusBord, supabase, log = console, now = Date.now, schedule = setTimeout, cancel = clearTimeout }) {
   if (typeof runResync !== 'function' || typeof runIngest !== 'function' || typeof supabase?.auth?.admin?.listUsers !== 'function') {
     throw new Error('startScheduledJobs needs runResync, runIngest and the Supabase client')
   }
   const turn = ({ label, run, line }) => {
     let running = false
-    return async () => {
+    return async (at) => {
       if (running) {
         log.log(`${label}: skipped, the last run is still going`)
         return
       }
       running = true
       try {
-        const text = line(await run({ source: label }))
+        const text = line(await run({ source: label, at }))
         if (text) log.log(`${label}: ${text}`)
       } catch (error) {
         log.error(`${label}:`, error?.message || error)
@@ -148,9 +163,10 @@ export function startScheduledJobs({ runResync, runIngest, supabase, log = conso
       }
     }
   }
+  // `next(ms)` is the job's first slot strictly after `ms`.
   const onSlots = (job) => {
     const fire = turn(job)
-    let target = nextSlotAfter(now(), job.slot)
+    let target = job.next(now())
     let timer = null
     const arm = () => {
       timer = schedule(due, Math.max(0, target - now()))
@@ -161,27 +177,33 @@ export function startScheduledJobs({ runResync, runIngest, supabase, log = conso
     // missed while the process was paused are skipped, not made up. Armed
     // before the run starts, so a long run never delays the next slot.
     const due = () => {
-      const at = now()
-      do target += job.slot.everyMs
-      while (target <= at)
+      const slot = target
+      target = job.next(Math.max(now(), slot))
       arm()
-      void fire()
+      void fire(slot)
     }
     const first = target
     arm()
     return { first, stop: () => cancel(timer) }
   }
-  const resync = onSlots({ label: RESYNC_LABEL, slot: RESYNC_SLOT, run: runResync, line: resyncLine })
-  const ingest = onSlots({ label: INGEST_LABEL, slot: INGEST_SLOT, run: runIngest, line: ingestLine })
-  const keepAlive = onSlots({ label: KEEP_ALIVE_LABEL, slot: KEEP_ALIVE_SLOT, run: () => pingSupabaseAuth({ supabase, log, now }), line: () => null })
+  const every = (slot) => (ms) => nextSlotAfter(ms, slot)
+  const jobs = [
+    onSlots({ label: RESYNC_LABEL, next: every(RESYNC_SLOT), run: runResync, line: resyncLine }),
+    onSlots({ label: INGEST_LABEL, next: every(INGEST_SLOT), run: runIngest, line: ingestLine }),
+    onSlots({ label: KEEP_ALIVE_LABEL, next: every(KEEP_ALIVE_SLOT), run: () => pingSupabaseAuth({ supabase, log, now }), line: () => null }),
+  ]
+  if (typeof readCampusBord === 'function') {
+    jobs.push(onSlots({ label: CAMPUS_BORD_LABEL, next: (ms) => nextCampusClockTime(ms, CAMPUS_BORD_READ_AT), run: readCampusBord, line: campusBordLine }))
+  }
+  const [resync, ingest, keepAlive, campusBord] = jobs
+  const readAt = `${CAMPUS_BORD_READ_AT.hour}:${String(CAMPUS_BORD_READ_AT.minute).padStart(2, '0')}`
   log.log(
     `[scheduled-jobs] in-process re-sync, ingest and keep-alive on: the source re-sync at minute 17 of every hour, next ${clockUtc(resync.first)} UTC; ` +
       `the campus events ingest at 00:41, 06:41, 12:41 and 18:41 UTC, next ${clockUtc(ingest.first)} UTC; ` +
-      `the Supabase Auth keep-alive at 05:23, 11:23, 17:23 and 23:23 UTC, next ${clockUtc(keepAlive.first)} UTC`,
+      `the Supabase Auth keep-alive at 05:23, 11:23, 17:23 and 23:23 UTC, next ${clockUtc(keepAlive.first)} UTC` +
+      (campusBord ? `; Campus Bord's daily read at ${readAt} in Indianapolis, next ${clockUtc(campusBord.first)} UTC` : ''),
   )
   return () => {
-    resync.stop()
-    ingest.stop()
-    keepAlive.stop()
+    for (const job of jobs) job.stop()
   }
 }

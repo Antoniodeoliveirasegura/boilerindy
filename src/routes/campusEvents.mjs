@@ -1,9 +1,9 @@
 import express from 'express'
 import { applyDowntownSwitch, planPublicFreeFoodItems, readPublicFreeFoodRows } from '../campusEventsFeed.mjs'
-import { runCampusEventsIngest } from '../campusEventsIngest.mjs'
+import { campusYmd, nextCampusClockTime, runCampusEventsIngest } from '../campusEventsIngest.mjs'
 import { isTransientFailure } from '../cronTick.mjs'
 import { DB_FEATURES, isSchemaMissingError, respondDbError, respondSchemaMissing } from '../dbErrors.mjs'
-import { enabledEngageSources } from '../sharedEvents.mjs'
+import { CAMPUS_BORD_READ_AT, enabledEngageSources } from '../sharedEvents.mjs'
 
 // Shared campus events (issue #30): the ingest cron route, and the public
 // free-food read behind a signed-out visitor's /free-food (issue #366). The
@@ -20,10 +20,14 @@ import { enabledEngageSources } from '../sharedEvents.mjs'
 // CAMPUS_EVENTS_DOWNTOWN on it reads White River State Park's calendar too
 // (and with CAMPUS_EVENTS_LIBRARY on the Central Library's), which the
 // free-food read then lists, and with CAMPUS_EVENTS_CAMPUS_BORD on Campus
-// Bord's events, once a day. See docs/campus-events-ingest.md and, for the
-// read, docs/campus-events-feed.md.
+// Bord's events, read once a day: by the in-process timer at 11:15, or by an
+// admin's hand (GET and POST /api/admin/campus-bord). See
+// docs/campus-events-ingest.md and, for the read, docs/campus-events-feed.md.
 
 const ROUTE = 'POST /api/internal/campus-events/ingest'
+const ADMIN_READ_ROUTE = 'POST /api/admin/campus-bord/read'
+const READ_AT_TEXT = `${CAMPUS_BORD_READ_AT.hour}:${String(CAMPUS_BORD_READ_AT.minute).padStart(2, '0')}`
+const CAMPUS_BORD_DB_ERROR = { ...DB_FEATURES.campus_events, fallback: "Could not check Campus Bord's read. Please try again." }
 
 // One read of the free-food rows serves this process for a minute. The ingest
 // writes them every 6 hours, so that costs nothing in freshness, and it holds
@@ -119,9 +123,10 @@ function captureAnswer(respond) {
 }
 
 /**
- * The ingest cron route. The router also carries the ingest's runner as
- * `router.runIngest` (resolving to { status, body }), for the in-process timer
- * SCHEDULED_JOBS_IN_PROCESS turns on (src/scheduledJobs.mjs).
+ * The ingest cron route, and the admin's Campus Bord routes. The router also
+ * carries the ingest's runner as `router.runIngest` and Campus Bord's daily read
+ * as `router.readCampusBord` (each resolving to { status, body }), for the
+ * in-process timers SCHEDULED_JOBS_IN_PROCESS turns on (src/scheduledJobs.mjs).
  *
  * @param {object}   deps
  * @param {object}   deps.supabase               the Supabase client
@@ -139,7 +144,13 @@ function captureAnswer(respond) {
  * @param {boolean} [deps.libraryEnabled]        CAMPUS_EVENTS_LIBRARY: with the downtown switch on, the
  *   Central Library's calendar too (off by default, held for a permission email)
  * @param {boolean} [deps.campusBordEnabled]     CAMPUS_EVENTS_CAMPUS_BORD: Campus Bord's events too, read
- *   only by the run between 11:00 and 17:00 in Indianapolis (off by default)
+ *   once a day, by `router.readCampusBord` alone (off by default)
+ * @param {boolean} [deps.campusBordTimer]       SCHEDULED_JOBS_IN_PROCESS: the in-process timer reads
+ *   Campus Bord daily; without it only an admin's hand does
+ * @param {Function} [deps.requireAuth]          with requireAdmin and adminWriteRateLimit, mounts the admin's
+ *   Campus Bord routes: GET /api/admin/campus-bord and POST /api/admin/campus-bord/read
+ * @param {Function} [deps.requireAdmin]
+ * @param {Function} [deps.adminWriteRateLimit]
  * @param {Function|null} [deps.classify]        the Jev hook from createCampusEventsClassifier
  *   (CAMPUS_EVENTS_CLASSIFY with TYPESAFE_API_KEY), null when classification is off
  * @param {object}  [deps.ingestOptions]         passed to runCampusEventsIngest (tests hand in
@@ -155,18 +166,27 @@ export function createCampusEventsRouter({
   downtownEnabled = false,
   libraryEnabled = false,
   campusBordEnabled = false,
+  campusBordTimer = false,
   classify = null,
   ingestOptions = {},
+  requireAuth,
+  requireAdmin,
+  adminWriteRateLimit,
 }) {
   const router = express.Router()
+  // The tests hand in the ingest's clock; the once-a-day check reads the same one.
+  const clock = () => ingestOptions.now ?? new Date()
 
   // One run at a time: the sweep of one run must not delete what an
   // overlapping run just wrote. The lock is per process and shared by the
   // route and the in-process timer (SCHEDULED_JOBS_IN_PROCESS,
   // src/scheduledJobs.mjs), whichever calls first. `source` is what a warning
-  // or an error names; the timer always asks for a real run.
+  // or an error names; the timer always asks for a real run. Only
+  // readCampusBord asks for Campus Bord.
   let ingestInFlight = false
-  async function runIngest({ source = ROUTE, dryRun = false } = {}) {
+  // This process's last read of Campus Bord: { at, ok, listings, merged, rows, error }.
+  let lastCampusBordRead = null
+  async function runIngest({ source = ROUTE, dryRun = false, campusBord = false } = {}) {
     if (ingestInFlight) {
       return { status: 409, body: { error: { message: 'A campus events ingest is already running.', status: 409 } } }
     }
@@ -178,7 +198,7 @@ export function createCampusEventsRouter({
         const { directory } = await clubDirectoryCache.get()
         if (directory?.ok) clubs = directory.clubs
       }
-      const summary = await runCampusEventsIngest({ ...ingestOptions, client: supabase, dryRun, engageEnabled, downtownEnabled, libraryEnabled, campusBordEnabled, clubs, classify })
+      const summary = await runCampusEventsIngest({ ...ingestOptions, client: supabase, dryRun, engageEnabled, downtownEnabled, libraryEnabled, campusBordEnabled: campusBordEnabled && campusBord, clubs, classify })
       // A downtown source left out before README step 49 reads as skipped
       // (its own warning says why), and one that failed says why.
       const brief = summary.sources
@@ -189,6 +209,10 @@ export function createCampusEventsRouter({
         ? `, jev ${summary.classify.mode}: ${summary.classify.reused} reused, ${summary.classify.asked} asked, ${summary.classify.failed} failed, ${summary.classify.deferred} left for the next run`
         : ''
       console.log(`[campus-events] ${dryRun ? 'dry run' : 'run'}: ${brief}, ${summary.totals.rows} rows${dryRun ? '' : `, ${summary.upserted} upserted`}${jev} in ${summary.durationMs} ms`)
+      const board = campusBord && !dryRun ? summary.sources.find((s) => s.key === 'campus_bord' && s.enabled) : null
+      if (board) {
+        lastCampusBordRead = { at: summary.startedAt, ok: board.ok, listings: board.listings ?? 0, merged: board.merged ?? 0, rows: board.rows ?? 0, error: board.ok ? null : failureReason(board) }
+      }
       return { status: 200, body: summary }
     } catch (error) {
       if (isSchemaMissingError(error)) return captureAnswer((res) => respondSchemaMissing(res, DB_FEATURES.campus_events, error))
@@ -211,9 +235,91 @@ export function createCampusEventsRouter({
     res.status(status).json(body)
   })
 
-  // The runner, for server.mjs to put on a timer with SCHEDULED_JOBS_IN_PROCESS
+  // Campus Bord's one read a day, as its owner asked: the in-process timer
+  // reads it at CAMPUS_BORD_READ_AT on the campus clock, and an admin may by
+  // hand once that has passed while no read has succeeded that day. A read that
+  // failed does not count, so it can be tried again.
+
+  // When today's read succeeded: this process's own read, or after a restart the
+  // newest row a read of Campus Bord wrote.
+  // shortcut: a read whose every listing collapsed into another source's row
+  // writes no row of its own, so a restart after it reads the day as unread;
+  // store each read in a table if Campus Bord's own rows ever run that thin.
+  async function campusBordReadOn(today) {
+    if (lastCampusBordRead?.ok && campusYmd(new Date(lastCampusBordRead.at)) === today) return lastCampusBordRead.at
+    const { data, error } = await supabase
+      .from('campus_events')
+      .select('last_seen_at')
+      .eq('source_key', 'campus_bord')
+      .order('last_seen_at', { ascending: false })
+      .limit(1)
+    if (error) throw error
+    const at = data?.[0]?.last_seen_at
+    return at && campusYmd(new Date(at)) === today ? new Date(at).toISOString() : null
+  }
+
+  // What the admin's card shows, and what a read checks first.
+  async function campusBordStatus(nowMs = clock().getTime()) {
+    const today = campusYmd(new Date(nowMs))
+    const nextAt = nextCampusClockTime(nowMs, CAMPUS_BORD_READ_AT)
+    // Until today's read time has passed, the next one is today's.
+    const opened = campusYmd(new Date(nextAt)) !== today
+    const readTodayAt = campusBordEnabled && opened ? await campusBordReadOn(today) : null
+    let blocked = null
+    if (!campusBordEnabled) blocked = 'Campus Bord is switched off on the server (CAMPUS_EVENTS_CAMPUS_BORD).'
+    else if (!opened) blocked = `Campus Bord approves the day's events by 11:00, so its read opens at ${READ_AT_TEXT} in Indianapolis.`
+    else if (readTodayAt) blocked = 'Campus Bord was already read today. It is read once a day.'
+    const scheduled = campusBordEnabled && campusBordTimer
+    return {
+      enabled: campusBordEnabled,
+      scheduled,
+      readAt: READ_AT_TEXT,
+      nextReadAt: scheduled ? new Date(nextAt).toISOString() : null,
+      readTodayAt,
+      lastRead: lastCampusBordRead,
+      canRead: !blocked,
+      blocked,
+    }
+  }
+
+  // Checked and read under one flag, so two calls at once cannot both find the
+  // day unread. `at` is the timer's slot, as a timer may fire a moment early.
+  let campusBordReading = false
+  async function readCampusBord({ source = ADMIN_READ_ROUTE, at = 0 } = {}) {
+    if (campusBordReading) return { status: 409, body: { error: { message: 'Campus Bord is being read right now.', status: 409 } } }
+    campusBordReading = true
+    try {
+      const { blocked } = await campusBordStatus(Math.max(clock().getTime(), at))
+      if (blocked) return { status: 409, body: { error: { message: blocked, status: 409 } } }
+      return await runIngest({ source, campusBord: true })
+    } finally {
+      campusBordReading = false
+    }
+  }
+
+  if (requireAuth) {
+    router.get('/api/admin/campus-bord', requireAuth, requireAdmin, async (_req, res) => {
+      try {
+        res.json({ campusBord: await campusBordStatus() })
+      } catch (error) {
+        respondDbError(res, error, CAMPUS_BORD_DB_ERROR)
+      }
+    })
+    router.post('/api/admin/campus-bord/read', adminWriteRateLimit, requireAuth, requireAdmin, async (_req, res) => {
+      try {
+        const { status, body } = await readCampusBord()
+        if (status !== 200) return res.status(status).json(body)
+        res.json({ campusBord: await campusBordStatus() })
+      } catch (error) {
+        respondDbError(res, error, CAMPUS_BORD_DB_ERROR)
+      }
+    })
+  }
+
+  // The runners, for server.mjs to put on timers with SCHEDULED_JOBS_IN_PROCESS
   // on (startScheduledJobs in src/scheduledJobs.mjs) instead of waiting for
-  // pg_cron to POST it. It needs no PUSH_CRON_SECRET: that guards only the route.
+  // pg_cron to POST the ingest. They need no PUSH_CRON_SECRET: that guards only the route.
   router.runIngest = runIngest
+  router.readCampusBord = readCampusBord
   return router
 }

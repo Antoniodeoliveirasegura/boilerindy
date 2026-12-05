@@ -15,24 +15,22 @@ import {
   UPSERT_BATCH_SIZE,
   campusBordListings,
   campusBordPageUrl,
-  campusHour,
   campusYmd,
   engagePageUrl,
   fetchSourceListings,
   icsListings,
   icsPageUrl,
   inIcsWindow,
-  inReadWindow,
   inTribeWindow,
   isDowntownCheckViolation,
   liveWhalePageUrl,
   localistPageUrl,
+  nextCampusClockTime,
   runCampusEventsIngest,
   tribePageRunsPastWindow,
   tribePageUrl,
 } from '../src/campusEventsIngest.mjs'
-import { INGEST_SLOT, nextSlotAfter } from '../src/scheduledJobs.mjs'
-import { sourceByKey } from '../src/sharedEvents.mjs'
+import { CAMPUS_BORD_READ_AT, sourceByKey } from '../src/sharedEvents.mjs'
 import { fakeSupabase, hasCall, operation } from './routes/fakeSupabase.mjs'
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'))
@@ -845,27 +843,29 @@ test('Campus Bord is read with one POST; a full page reads as incomplete rather 
   assert.deepEqual(requests.map(({ init }) => init.method), ['GET'])
 })
 
-test('Campus Bord is read only with CAMPUS_EVENTS_CAMPUS_BORD on, and only by the run in its hours', async () => {
-  const inHours = fakeFetch(withBord())
-  const summary = await runCampusEventsIngest({ dryRun: true, campusBordEnabled: true, fetchImpl: inHours.fetchImpl, now: BORD_NOW, sleep: noSleep, log: quiet })
-  assert.deepEqual(bordCalls(inHours.calls).map((c) => c.url), [BORD_URL])
+test('Campus Bord is read only by a run that asks for it, whatever the hour: the router asks once a day', async () => {
+  const asked = fakeFetch(withBord())
+  const summary = await runCampusEventsIngest({ dryRun: true, campusBordEnabled: true, fetchImpl: asked.fetchImpl, now: BORD_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual(bordCalls(asked.calls).map((c) => c.url), [BORD_URL])
   assert.deepEqual(summary.sources.at(-1), {
     key: 'campus_bord', enabled: true, ok: true, complete: true, pages: 1, error: null,
     listings: 7, skipped: 1, keptBy: { place: 3, scope: 2 }, droppedBy: { away: 1 }, merged: 0, rows: 5,
   })
   assert.equal(summary.rows.filter((row) => row.source_key === 'campus_bord').length, 5)
 
-  // Off, or on at the day's other three slots: never fetched, and not in the summary.
-  const others = [[false, BORD_NOW], ...['00:41', '06:41', '12:41'].map((hhmm) => [true, new Date(`2026-12-04T${hhmm}:00.000Z`)])]
-  for (const [campusBordEnabled, now] of others) {
-    const { fetchImpl, calls } = fakeFetch(withBord())
-    const run = await runCampusEventsIngest({ dryRun: true, campusBordEnabled, fetchImpl, now, sleep: noSleep, log: quiet })
-    assert.deepEqual(bordCalls(calls), [], now.toISOString())
-    assert.ok(run.sources.every((s) => s.key !== 'campus_bord'), now.toISOString())
-  }
+  // Not asked: never fetched, and not in the summary.
+  const { fetchImpl, calls } = fakeFetch(withBord())
+  const run = await runCampusEventsIngest({ dryRun: true, campusBordEnabled: false, fetchImpl, now: BORD_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual(bordCalls(calls), [])
+  assert.ok(run.sources.every((s) => s.key !== 'campus_bord'))
+
+  // The hour is the router's to check (readCampusBord), not the ingest's.
+  const night = fakeFetch(withBord())
+  await runCampusEventsIngest({ dryRun: true, campusBordEnabled: true, fetchImpl: night.fetchImpl, now: new Date('2026-12-05T00:41:00.000Z'), sleep: noSleep, log: quiet })
+  assert.deepEqual(bordCalls(night.calls).map((c) => c.url), [BORD_URL])
 })
 
-test("a real run in Campus Bord's hours writes and sweeps its rows; the runs between leave them be", async () => {
+test('a real run that reads Campus Bord writes and sweeps its rows; the runs between, which never ask for it, leave them be', async () => {
   const supabase = database()
   await runCampusEventsIngest({ client: supabase, campusBordEnabled: true, fetchImpl: fakeFetch(withBord()).fetchImpl, now: BORD_NOW, sleep: noSleep, log: quiet })
   const rows = upsertedRows(supabase).filter((row) => row.source_key === 'campus_bord')
@@ -874,23 +874,29 @@ test("a real run in Campus Bord's hours writes and sweeps its rows; the runs bet
   assert.ok(sweptKeys(supabase).includes('campus_bord'))
 
   const later = database()
-  await runCampusEventsIngest({ client: later, campusBordEnabled: true, fetchImpl: fakeFetch(withBord()).fetchImpl, now: new Date('2026-12-05T00:41:00.000Z'), sleep: noSleep, log: quiet })
+  await runCampusEventsIngest({ client: later, fetchImpl: fakeFetch(withBord()).fetchImpl, now: new Date('2026-12-05T00:41:00.000Z'), sleep: noSleep, log: quiet })
   assert.ok(upsertedRows(later).every((row) => row.source_key !== 'campus_bord'))
   assert.ok(!sweptKeys(later).includes('campus_bord'))
 })
 
-test("Campus Bord's hours hold exactly one ingest slot on every campus day of the year, the clock changes included", () => {
-  const source = sourceByKey('campus_bord')
+test("Campus Bord's read time is 11:15 on the campus clock, once on every campus day of the year, the clock changes included", () => {
+  assert.deepEqual(CAMPUS_BORD_READ_AT, { hour: 11, minute: 15 })
   const reads = []
-  for (let t = nextSlotAfter(Date.UTC(2026, 0, 1), INGEST_SLOT); t < Date.UTC(2027, 0, 1); t = nextSlotAfter(t, INGEST_SLOT)) {
-    if (inReadWindow(source, new Date(t))) reads.push(new Date(t))
+  for (let t = nextCampusClockTime(Date.UTC(2026, 0, 1), CAMPUS_BORD_READ_AT); t < Date.UTC(2027, 0, 1); t = nextCampusClockTime(t, CAMPUS_BORD_READ_AT)) {
+    reads.push(new Date(t))
   }
   const days = reads.map(campusYmd)
   assert.equal(days.length, 365)
   assert.equal(new Set(days).size, 365)
-  assert.deepEqual([...new Set(reads.map((date) => date.toISOString().slice(11, 16)))], ['18:41'])
-  // 13:41 in winter, 14:41 in summer.
-  assert.deepEqual([...new Set(reads.map(campusHour))].sort(), [13, 14])
-  // A source with no hours is read by every run.
-  assert.equal(inReadWindow(sourceByKey('purdue_events'), new Date('2026-12-04T06:41:00.000Z')), true)
+  // 16:15 UTC in winter, 15:15 in summer.
+  assert.deepEqual([...new Set(reads.map((date) => date.toISOString().slice(11, 16)))].sort(), ['15:15', '16:15'])
+  // The days the clocks change, 23 and 25 hours long.
+  assert.equal(reads.find((date) => campusYmd(date) === '2026-03-08').toISOString(), '2026-03-08T15:15:00.000Z')
+  assert.equal(reads.find((date) => campusYmd(date) === '2026-11-01').toISOString(), '2026-11-01T16:15:00.000Z')
+  // On the read time itself the next is a day on, never now.
+  const next = (iso) => new Date(nextCampusClockTime(Date.parse(iso), CAMPUS_BORD_READ_AT)).toISOString()
+  assert.equal(next('2026-12-05T16:14:59.999Z'), '2026-12-05T16:15:00.000Z')
+  assert.equal(next('2026-12-05T16:15:00.000Z'), '2026-12-06T16:15:00.000Z')
+  // Late in the evening on the campus clock, already the next day in UTC.
+  assert.equal(next('2026-12-06T03:00:00.000Z'), '2026-12-06T16:15:00.000Z')
 })

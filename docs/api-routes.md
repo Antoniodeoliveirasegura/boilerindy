@@ -7,7 +7,7 @@ Paths are as registered; `:id` style parameters are the route's own names.
 Rate limits per route are in [RATE_LIMITS.md](RATE_LIMITS.md), error codes in
 [api-error-codes.md](api-error-codes.md).
 
-181 routes in 27 files: `server.mjs`, `src/routes/admin.mjs`, `src/routes/adminPhotoReview.mjs`, `src/routes/adminReports.mjs`, `src/routes/advertiser.mjs`, `src/routes/assistant.mjs`, `src/routes/auth.mjs`, `src/routes/board.mjs`, `src/routes/campus.mjs`, `src/routes/campusEvents.mjs`, `src/routes/friends.mjs`, `src/routes/deals.mjs`, `src/routes/sources.mjs`, `src/routes/dining.mjs`, `src/routes/guide.mjs`, `src/routes/push.mjs`, `src/routes/lostFound.mjs`, `src/routes/marketplace.mjs`, `src/routes/layouts.mjs`, `src/routes/blocks.mjs`, `src/routes/me.mjs`, `src/routes/calendarFeed.mjs`, `src/routes/clubFollows.mjs`, `src/routes/purdueEmail.mjs`, `src/routes/studyGroups.mjs`, `src/routes/reports.mjs`, `src/routes/analytics.mjs`.
+183 routes in 27 files: `server.mjs`, `src/routes/admin.mjs`, `src/routes/campusEvents.mjs`, `src/routes/adminPhotoReview.mjs`, `src/routes/adminReports.mjs`, `src/routes/advertiser.mjs`, `src/routes/assistant.mjs`, `src/routes/auth.mjs`, `src/routes/board.mjs`, `src/routes/campus.mjs`, `src/routes/friends.mjs`, `src/routes/deals.mjs`, `src/routes/sources.mjs`, `src/routes/dining.mjs`, `src/routes/guide.mjs`, `src/routes/push.mjs`, `src/routes/lostFound.mjs`, `src/routes/marketplace.mjs`, `src/routes/layouts.mjs`, `src/routes/blocks.mjs`, `src/routes/me.mjs`, `src/routes/calendarFeed.mjs`, `src/routes/clubFollows.mjs`, `src/routes/purdueEmail.mjs`, `src/routes/studyGroups.mjs`, `src/routes/reports.mjs`, `src/routes/analytics.mjs`.
 
 | Method | Path | File |
 |---|---|---|
@@ -16,6 +16,8 @@ Rate limits per route are in [RATE_LIMITS.md](RATE_LIMITS.md), error codes in
 | POST | `/api/admin/advertisers` | `src/routes/admin.mjs` |
 | GET | `/api/admin/campaigns` | `src/routes/admin.mjs` |
 | PATCH | `/api/admin/campaigns/:id` | `src/routes/admin.mjs` |
+| GET | `/api/admin/campus-bord` | `src/routes/campusEvents.mjs` |
+| POST | `/api/admin/campus-bord/read` | `src/routes/campusEvents.mjs` |
 | GET | `/api/admin/content/:type/:id` | `src/routes/admin.mjs` |
 | GET | `/api/admin/deleted/:type` | `src/routes/admin.mjs` |
 | DELETE | `/api/admin/deleted/:type/:id` | `src/routes/admin.mjs` |

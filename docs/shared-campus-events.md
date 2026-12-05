@@ -272,8 +272,9 @@ day behind `CAMPUS_EVENTS_CAMPUS_BORD`.
 
 - URL: `POST https://campusbord.com/api/event/get/0/100/0`, the board's own
   "load more" request: every approved event not over yet, soonest first.
-- Read: only by the run that starts between 11:00 and 17:00 in Indianapolis,
-  the 18:41 UTC one, one request.
+- Read: once a day, by a run of its own at 11:15 in Indianapolis, or by an
+  admin's Read now on the admin overview after that while no read has
+  succeeded that day; one request. The 6-hourly runs never read it.
 - Format: `{ success, events: { "<date>": [{ id, title, org, start, end, date, loc, desc, tags, image }] } }`,
   the day and times as text on the campus clock ("Dec 4", "7:00 PM").
 - Volume on 2026-12-04: 9 events, December 4 to 14, nearly all from Purdue's
