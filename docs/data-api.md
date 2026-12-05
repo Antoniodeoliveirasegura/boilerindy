@@ -79,7 +79,8 @@ Postgres and PostgREST on one EC2 instance at `https://data.boilerindy.app`.
 
 ## Going back
 
-Unset both and redeploy: every request goes to Supabase again. If Supabase's
-Data API has been switched off (Integrations, Data API), switch it back on
-first, or those requests fail. Rows written to the data API in the meantime
+Unset both and redeploy: every request goes to Supabase again. First, in
+Supabase's Data API (Integrations, Data API), check it is switched on and
+expose `public` again under Settings, or those requests fail: since 2026-12-05
+it exposes only an empty `api` schema. Rows written to the data API in the meantime
 are not on Supabase, so copy them back before going back for good.
