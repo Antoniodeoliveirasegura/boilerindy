@@ -824,7 +824,7 @@ export const test = base.extend({
           return json(route, 200, { session: sessionPayload(state) })
         }
         return json(route, 400, {
-          error: { message: 'That code is not right. 4 tries left.', status: 400, code: 'invalid', restart: false },
+          error: { message: 'That code is not right. 4 tries left.', status: 400, code: 'invalid', restart: false, remaining: 4 },
         })
       }
 

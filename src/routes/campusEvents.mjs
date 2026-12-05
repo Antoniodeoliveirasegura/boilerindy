@@ -19,8 +19,9 @@ import { enabledEngageSources } from '../sharedEvents.mjs'
 // edited listings (src/campusEventsClassify.mjs), and with
 // CAMPUS_EVENTS_DOWNTOWN on it reads White River State Park's calendar too
 // (and with CAMPUS_EVENTS_LIBRARY on the Central Library's), which the
-// free-food read then lists. See docs/campus-events-ingest.md and,
-// for the read, docs/campus-events-feed.md.
+// free-food read then lists, and with CAMPUS_EVENTS_CAMPUS_BORD on Campus
+// Bord's events, once a day. See docs/campus-events-ingest.md and, for the
+// read, docs/campus-events-feed.md.
 
 const ROUTE = 'POST /api/internal/campus-events/ingest'
 
@@ -137,6 +138,8 @@ function captureAnswer(respond) {
  *   (off by default); a run before README step 49 leaves it out
  * @param {boolean} [deps.libraryEnabled]        CAMPUS_EVENTS_LIBRARY: with the downtown switch on, the
  *   Central Library's calendar too (off by default, held for a permission email)
+ * @param {boolean} [deps.campusBordEnabled]     CAMPUS_EVENTS_CAMPUS_BORD: Campus Bord's events too, read
+ *   only by the run between 11:00 and 17:00 in Indianapolis (off by default)
  * @param {Function|null} [deps.classify]        the Jev hook from createCampusEventsClassifier
  *   (CAMPUS_EVENTS_CLASSIFY with TYPESAFE_API_KEY), null when classification is off
  * @param {object}  [deps.ingestOptions]         passed to runCampusEventsIngest (tests hand in
@@ -151,6 +154,7 @@ export function createCampusEventsRouter({
   engageEnabled = false,
   downtownEnabled = false,
   libraryEnabled = false,
+  campusBordEnabled = false,
   classify = null,
   ingestOptions = {},
 }) {
@@ -174,7 +178,7 @@ export function createCampusEventsRouter({
         const { directory } = await clubDirectoryCache.get()
         if (directory?.ok) clubs = directory.clubs
       }
-      const summary = await runCampusEventsIngest({ ...ingestOptions, client: supabase, dryRun, engageEnabled, downtownEnabled, libraryEnabled, clubs, classify })
+      const summary = await runCampusEventsIngest({ ...ingestOptions, client: supabase, dryRun, engageEnabled, downtownEnabled, libraryEnabled, campusBordEnabled, clubs, classify })
       // A downtown source left out before README step 49 reads as skipped
       // (its own warning says why), and one that failed says why.
       const brief = summary.sources

@@ -36,8 +36,8 @@ test.describe('Sign-in returns to the requested page', () => {
     mockApi.requireLoginCode()
     await page.goto('/assignments')
     await signIn(page)
+    // The code sends itself once every digit is in.
     await page.getByLabel('Verification code').fill(LOGIN_CODE)
-    await page.getByRole('button', { name: 'Verify and continue' }).click()
     await expect(page).toHaveURL(/\/assignments$/)
   })
 

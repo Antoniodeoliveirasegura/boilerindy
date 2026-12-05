@@ -50,6 +50,10 @@ ingest on its own timer, always a real run, which needs no token
      calendar file): `indypl_central`, only with `CAMPUS_EVENTS_DOWNTOWN` and
      `CAMPUS_EVENTS_LIBRARY` both on. One request for its teen and adult events
      over 60 days ([The Central Library](#the-central-library)).
+   - Campus Bord, a student-run board of campus events: `campus_bord`, only
+     with `CAMPUS_EVENTS_CAMPUS_BORD` on, and only by the run that starts
+     between 11:00 and 17:00 in Indianapolis, so once a day, as its owner
+     asked. One request ([Campus Bord](#campus-bord)).
 2. **Plan** (`src/sharedEvents.mjs`, pure). Each listing becomes a row, the
    Indianapolis filter keeps or drops it, one source's repeated ids merge, and
    one event listed twice collapses into one row ([Duplicates](#duplicates)).
@@ -75,11 +79,11 @@ of them (see [Jev classification](#jev-classification)).
 
 | Column | Rule |
 |---|---|
-| `dedupe_key` | `<source_key>:<id>`: Localist's event instance id (one per occurrence), LiveWhale's event id, the Engage event id, the park's post id (one per occurrence). Without an id, the design doc's sha256 of the trimmed, lowercased title, the start and the trimmed, lowercased location. |
-| `series_key` | `<source_key>:` and a hash of the organizer or group (the Localist event, the LiveWhale group, the Engage organization, the park's venue) and the folded title, so a weekly practice is one series. |
+| `dedupe_key` | `<source_key>:<id>`: Localist's event instance id (one per occurrence), LiveWhale's event id, the Engage event id, the park's post id (one per occurrence), Campus Bord's event id. Without an id, the design doc's sha256 of the trimmed, lowercased title, the start and the trimmed, lowercased location. |
+| `series_key` | `<source_key>:` and a hash of the organizer or group (the Localist event, the LiveWhale group, the Engage organization, the park's venue, Campus Bord's organizer) and the folded title, so a weekly practice is one series. |
 | `content_hash` | sha256 of the title, description and location: the text Jev reads. A stored verdict is reused while it is unchanged. |
-| `free_food` | The source's own word: its tag (LiveWhale's "Free food", Engage's "Free Food" benefit), a LiveWhale cost that names free food, or free entry (Localist's `free`, a LiveWhale cost that starts with "Free") together with food in the listing or its tags. Else the keyword matcher in `src/freeFood.mjs`, which Jev's answer replaces when it has one. Free entry alone is not free food: Purdue's hockey games carry `free`. The park's free entry ("Free Event", a cost of "Free") never counts, even with food in the listing ([Downtown events](#downtown-events)). |
-| `category` | From the source's types (Localist event types, LiveWhale event types and fitness tags, the Engage theme, the park's categories that name a kind), with the keys of Jev's category question plus `deadline` for Purdue's "Dates and Deadlines". NULL when the source gives nothing usable. Jev may fill or replace it, never a deadline. |
+| `free_food` | The source's own word: its tag (LiveWhale's "Free food", Engage's "Free Food" benefit), a LiveWhale cost that names free food, or free entry (Localist's `free`, a LiveWhale cost that starts with "Free") together with food in the listing or its tags. Else the keyword matcher in `src/freeFood.mjs`, which Jev's answer replaces when it has one. Free entry alone is not free food: Purdue's hockey games carry `free`. The park's free entry ("Free Event", a cost of "Free") never counts, even with food in the listing ([Downtown events](#downtown-events)). Campus Bord's Food tag with "free" in the text counts as the matcher does, not as the source's word ([Campus Bord](#campus-bord)). |
+| `category` | From the source's types (Localist event types, LiveWhale event types and fitness tags, the Engage theme, the park's categories that name a kind, Campus Bord's tags), with the keys of Jev's category question plus `deadline` for Purdue's "Dates and Deadlines". NULL when the source gives nothing usable. Jev may fill or replace it, never a deadline. |
 | `venue_kind` | `online` (Localist's `virtual`, LiveWhale's online only, "Online" or "Zoom" as the location, "online only" in the title, the park's `is_virtual`), `downtown` (any other listing a downtown source keeps, README step 49), `indy_campus` (a campus building or room in the title or location, or within 2.5 km of campus), `west_lafayette` (a West Lafayette place in the location, or coordinates near that campus), `elsewhere` (another city in the location, or coordinates farther out), else `unknown`. Jev may turn `unknown` into `online` or `elsewhere`; `downtown` is not one of its answers. |
 | `open_to_all` | `false` for a practice, rehearsal, officer or committee meeting, tryout or members-only session (by title); `true` when the source lists students or the public as the audience; NULL otherwise. Jev may close one (a staff luncheon) or open one. |
 | `classifier` | Jev's stored verdict: the model, the question version, every answer with its probabilities, and `classified_at`. Written only with `CAMPUS_EVENTS_CLASSIFY` on or `shadow`; NULL otherwise, and again after the text changes. |
@@ -102,9 +106,9 @@ reason:
    `elsewhere`.
 5. `scope`: the source's own query is about Indianapolis (Purdue's "Purdue in
    Indianapolis" group, IU's "IU Indianapolis" category, White
-   River State Park's own calendar) and the listing has no coordinates to
-   check: a deadline, a virtual event, a room named only by its building, the
-   park's Canal Walk. Kept.
+   River State Park's own calendar, Campus Bord's board of campus events) and
+   the listing has no coordinates to check: a deadline, a virtual event, a room
+   named only by its building, the park's Canal Walk. Kept.
 6. Otherwise dropped: `far` when the coordinates are more than 2.5 km out (the
    State Fairgrounds, Mackey Arena), `unplaced` when nothing places it.
 
@@ -152,8 +156,10 @@ lists one Philharmonic concert at Hilbert Circle Theatre as two events).
 `duplicateReason` in `src/sharedEvents.mjs` decides whether two rows are one
 event, and `collapseDuplicates` keeps one row per event: the row of the source
 listed first in `SOURCES`, which takes what it lacks (a place, an end, a
-category, free food, a club) from the copies it absorbs. A row joins an event
-when it is a duplicate of any row already in it.
+category, free food, a club, a description) from the copies it absorbs, never
+Campus Bord's description, which shows only under its own credit
+([Campus Bord](#campus-bord)). A row joins an event when it is a duplicate of
+any row already in it.
 
 Two rows must start in the same minute, or fall on the same campus day when one
 of them is all-day. They are never one event when one is a deadline and the
@@ -255,6 +261,7 @@ without it. The run otherwise writes and sweeps as before.
    [campus-events-feed.md](campus-events-feed.md#turning-it-on-owner).
 6. Optionally, Jev: [Jev classification](#turning-jev-on-owner).
 7. Optionally, the downtown source: [Turning downtown on](#turning-downtown-on-owner).
+8. Optionally, Campus Bord: [Turning Campus Bord on](#turning-campus-bord-on-owner).
 
 ## Answers
 
@@ -318,6 +325,75 @@ Natatorium, Michael A. Carroll Stadium).
   the next midnight, whatever the time zone.
 - Ids: the file's UID, `vcal_<game id>-iuindyjags.com`; the link is the game's
   page. Category `sports_fitness`, never free food unless the text says so.
+
+## Campus Bord
+
+`campus_bord` reads Campus Bord (campusbord.com), a student-run board where
+clubs and offices post campus events and its moderators approve them, only with
+`CAMPUS_EVENTS_CAMPUS_BORD` on (`on`, `1` or `true`; off by default). Its owner
+agreed by 2026-12-04 to its approved events being listed here, on terms the
+source keeps:
+
+- **Once a day.** The moderators approve the day's new events by 11:00, so only
+  a run that starts between 11:00 and 17:00 on the campus clock reads the board
+  (`readWindow` on the source, `inReadWindow` in `src/campusEventsIngest.mjs`).
+  With the cron and the in-process timer at minute 41 every 6 hours, that is
+  the 18:41 UTC run alone: 13:41 in winter, 14:41 in summer. The other three
+  runs neither fetch it nor name it in their summary, and leave its rows as
+  they are. A run started by hand in those hours, a dry run included, reads it
+  again, so keep those rare while the switch is on.
+- **Credit and a link.** Every row reads "via Campus Bord" and links to its
+  page on the board, `https://campusbord.com/event/<id>`, and `/events` points
+  clubs to the board's submit page while its rows are listed
+  ([campus-events-feed.md](campus-events-feed.md#campus-bord)).
+- **The title, the time, the place and a short blurb.** The description is cut
+  at a word within 280 characters (`descriptionMax`), the rest staying on the
+  board, and its text never fills another source's row: when an official
+  calendar lists the same event, that row wins the collapse and may take Campus
+  Bord's end, place or category, never its description (`creditedText`). The
+  organizer and the image are not shown.
+- **Stopping.** Back to `off`, the next deploy stops the read; see
+  [Turning Campus Bord on](#turning-campus-bord-on-owner) for removing the rows.
+
+The request is the board's own "load more" call, one `POST` to
+`/api/event/get/0/100/0` (`campusBordPageUrl`): every approved event not over
+yet, soonest first, up to 100. On 2026-12-04 it answered 9. A board of 100 or
+more reads as incomplete ("campus_bord has more than 1 page") rather than
+costing a second request: a real run writes what it read and does not sweep
+the source.
+
+- **Times.** The board answers each listing's day and times as text on the
+  campus clock: `date` "Dec 4" (with the year, "Jan 5, 2027", only when it is
+  not the current one), `start` and `end` "7:00 PM", sometimes with a narrow
+  no-break space before the PM. `campusBordListings` reads them as Indianapolis
+  wall-clock times; an end at or before the start is the next day's.
+- **Place.** A room or building in the location places a listing (`place`:
+  "SL 165", "Campus Center 450A"); with nothing to place it ("North Hall
+  Classroom 1107") it is kept on the board's word (`scope`); West Lafayette or
+  another city in the location drops it (`away`).
+- **Kind.** From the board's tags, the specific before Social: Career
+  (`career`), Academic (`academic`), Sport (`sports_fitness`), Cultural, Art
+  and Music (`arts_culture`), Social (`social`). Food, Purdue and IU name none.
+- **Free food.** The keyword matcher, or the Food tag with "free" in the text,
+  both rules that Jev's answer replaces with `CAMPUS_EVENTS_CLASSIFY` on: food
+  may be sold at a free event.
+- Ids: the board's own, a sha256 for a batch upload or a UUID for an event
+  posted by hand. A series is one title from one organizer. The website files
+  the rows under the Purdue pill, since the board lists Purdue's clubs so far;
+  the iOS app lists them under All.
+
+### Turning Campus Bord on (owner)
+
+1. Set `CAMPUS_EVENTS_CAMPUS_BORD=on` on Render and redeploy.
+2. Wait for the next 18:41 UTC run. Its log line ends with
+   `campus_bord=<rows>`, and `/events` lists the rows as "via Campus Bord"
+   under Purdue, with the line pointing clubs to the board. A dry run between
+   11:00 and 17:00 in Indianapolis shows them first, as a second read that
+   day: do it once, on the day the switch goes on, or not at all.
+
+Back to `off`, the fetch stops and the rows age out of every read within 26
+hours; `delete from campus_events where source_key = 'campus_bord';` removes
+them at once. If the board's owner asks us to stop, do both.
 
 ## Downtown events
 
@@ -606,7 +682,15 @@ of two versions are never mixed.
   requests with Engage off (Purdue's calendar, IU's 7 pages, PurdueME and the
   Jaguars' file) and about 25 more with it on, one more for the park with
   `CAMPUS_EVENTS_DOWNTOWN` on, and one for the Central Library with
-  `CAMPUS_EVENTS_LIBRARY` on too.
+  `CAMPUS_EVENTS_LIBRARY` on too. Campus Bord is the exception: one request,
+  in the day's 18:41 UTC run alone.
+- Campus Bord's text carries no end date, and the board dates an event under
+  way since an earlier day as today, so a listing over several days reads as
+  one day, today's while it runs.
+- Read once a day, Campus Bord's rows are about 24 hours old at each read, and
+  the read path hides a row 26 hours after the run that last saw it. A daily
+  read that fails or never runs leaves them unlisted from about 20:41 UTC the
+  next day until the following day's read.
 - White River State Park is read as its one robots-allowed page, the 50
   soonest listings over two years (27 on 2026-10-24, 97 on two pages on
   2026-11-30). That page holds all of the 60 days while it runs past them;
@@ -626,7 +710,8 @@ window of 31 days, the athletics, PurdueME and the park's windows of 60 days).
 robots.txt disallows; a source's own `maxPages` (PurdueME's 5) overrides its
 platform's. The Events Calendar's paging also ends at a page that runs past
 the window, since its list is in start order. `MAX_PAGES.ics` is 1: a
-calendar file is one request.
+calendar file is one request. `MAX_PAGES.campusbord` is 1, and Campus Bord's
+`readWindow` keeps it to one run a day: its owner asked to be read once a day.
 `complete: false` with "more than N
 pages" means a source outgrew its page cap. The cron's `pg_net` timeout is 180
 seconds. A run with Engage off took 14 s on 2026-10-17; with it on a run reads

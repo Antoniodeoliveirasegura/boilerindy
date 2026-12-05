@@ -817,13 +817,15 @@ app.use(sourcesRouter)
 // River State Park's calendar, the first downtown source, and with
 // CAMPUS_EVENTS_LIBRARY (off by default) the Central Library's; until README
 // step 49 has run a real run leaves them out with one log line.
+// CAMPUS_EVENTS_CAMPUS_BORD (off by default) adds Campus Bord's events, read
+// once a day by the 18:41 UTC run, as its owner asked.
 // CAMPUS_EVENTS_CLASSIFY (off by default; `shadow` stores the verdicts without
 // using them) with TYPESAFE_API_KEY asks Jev about each new or edited listing
 // (src/campusEventsClassify.mjs). The router also carries the ingest as
 // campusEventsRouter.runIngest, which the listen callback below puts on a
 // timer with SCHEDULED_JOBS_IN_PROCESS on.
 const classifyCampusEvents = createCampusEventsClassifier({ apiKey: process.env.TYPESAFE_API_KEY, setting: process.env.CAMPUS_EVENTS_CLASSIFY })
-const campusEventsRouter = createCampusEventsRouter({ supabase, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, clubDirectoryCache, engageEnabled: engageSourcesFromSetting(process.env.CAMPUS_EVENTS_ENGAGE), downtownEnabled: envSwitch('CAMPUS_EVENTS_DOWNTOWN'), libraryEnabled: envSwitch('CAMPUS_EVENTS_LIBRARY'), classify: classifyCampusEvents })
+const campusEventsRouter = createCampusEventsRouter({ supabase, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, clubDirectoryCache, engageEnabled: engageSourcesFromSetting(process.env.CAMPUS_EVENTS_ENGAGE), downtownEnabled: envSwitch('CAMPUS_EVENTS_DOWNTOWN'), libraryEnabled: envSwitch('CAMPUS_EVENTS_LIBRARY'), campusBordEnabled: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD'), classify: classifyCampusEvents })
 app.use(campusEventsRouter)
 
 // ── The student's calendar, classes, tasks, grades, degree and schedule edits ──

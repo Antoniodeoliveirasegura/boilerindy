@@ -317,6 +317,47 @@ describe('shared campus events', () => {
     )
   })
 
+  // Campus Bord's rows, which the server sends while CAMPUS_EVENTS_CAMPUS_BORD
+  // is on: credited and linked like any shared row, under Purdue, with the
+  // pointer back to the board its owner asked for.
+  it('credits Campus Bord rows, files them under Purdue and points clubs to the board', async () => {
+    calendar = {
+      items: [
+        event('ev-1', 'Career fair prep workshop', 2 * HOUR),
+        shared('yoga', 'Yoga in the Natatorium', 3 * HOUR),
+        shared('open-mic', 'Open mic night', 4 * HOUR, {
+          sourceKey: 'campus_bord',
+          sourceLabel: 'via Campus Bord',
+          sourceUrl: 'https://campusbord.com/event/open-mic',
+        }),
+      ],
+    }
+    renderPage()
+    const openMic = await screen.findByRole('button', { name: /Open mic night/ })
+    expect(within(openMic).getByText('via Campus Bord')).toHaveAttribute('title', 'Listed on campusbord.com')
+    const pills = screen.getByRole('group', { name: 'Event source' })
+    expect(within(pills).getAllByRole('button').map((pill) => pill.textContent)).toEqual([
+      'All sources', 'Purdue (1)', 'IU (1)', 'My calendar (1)',
+    ])
+    const submit = screen.getByRole('link', { name: 'Submit it to Campus Bord' })
+    expect(submit).toHaveAttribute('href', 'https://campusbord.com/create')
+    expect(submit).toHaveAttribute('target', '_blank')
+    expect(submit).toHaveAttribute('rel', 'noopener noreferrer')
+
+    fireEvent.click(openMic)
+    expect(within(detailCard('Open mic night')).getByRole('link', { name: 'View on campusbord.com' })).toHaveAttribute(
+      'href',
+      'https://campusbord.com/event/open-mic',
+    )
+  })
+
+  it('points to Campus Bord only while its rows are listed', async () => {
+    calendar = { items: [event('ev-1', 'Career fair prep workshop', 2 * HOUR), shared('yoga', 'Yoga in the Natatorium', 3 * HOUR)] }
+    renderPage()
+    await screen.findByRole('button', { name: /Yoga in the Natatorium/ })
+    expect(screen.queryByRole('link', { name: 'Submit it to Campus Bord' })).not.toBeInTheDocument()
+  })
+
   it('fills the page for a student with no linked calendar, from the campus calendars', async () => {
     auth.onboarding = { linkedSourceCount: 0 }
     calendar = { items: [shared('chili', 'United Way Chili Cook-off', 5 * HOUR)] }

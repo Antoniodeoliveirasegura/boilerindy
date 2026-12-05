@@ -292,6 +292,9 @@ export function createAuthRouter({
         status: 400,
         code: result.reason,
         restart: RESTART_REASONS.has(result.reason),
+        // Guesses left, on a wrong code only (JSON drops it otherwise), so the
+        // sign-in page can say so in its own words.
+        remaining: result.remaining,
       },
     })
   }

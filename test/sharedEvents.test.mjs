@@ -45,6 +45,7 @@ import {
   indianapolisDecision,
   kmFromCampus,
   mergeRepeatedIds,
+  normalizeCampusBordEvent,
   normalizeEngageEvent,
   normalizeIcsEvent,
   normalizeListing,
@@ -59,7 +60,7 @@ import {
   titleMatch,
   titleWords,
 } from '../src/sharedEvents.mjs'
-import { icsListings } from '../src/campusEventsIngest.mjs'
+import { campusBordListings, icsListings } from '../src/campusEventsIngest.mjs'
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'))
 const LOCALIST = fixture('campus-events-localist.json').events.map((wrapper) => wrapper.event)
@@ -940,7 +941,7 @@ test('the vocabularies and columns match db/supabase-campus-events.sql and db/su
   }
   assert.deepEqual(checked('category'), [...CATEGORIES])
   assert.deepEqual(checked('venue_kind'), [...VENUE_KINDS])
-  assert.deepEqual(SOURCES.map((source) => source.key), ['purdue_events', 'iu_events', 'boilerlink', 'purdueme', 'thespot', 'iu_athletics', 'wrsp_events', 'indypl_central'])
+  assert.deepEqual(SOURCES.map((source) => source.key), ['purdue_events', 'iu_events', 'boilerlink', 'purdueme', 'thespot', 'iu_athletics', 'wrsp_events', 'indypl_central', 'campus_bord'])
   assert.deepEqual(SOURCES.filter((source) => source.engage).map((source) => source.key), ['boilerlink', 'thespot'])
   assert.deepEqual(SOURCES.filter((source) => source.downtown).map((source) => source.key), ['wrsp_events', 'indypl_central'])
 })
@@ -957,4 +958,87 @@ test('db/supabase-campus-events-downtown.sql adds downtown to the venue_kind CHE
   assert.match(sql, /\)\);\s+COMMIT;\s*$/)
   // Not a Jev answer, so the `where` question, and every stored verdict, stay as they were.
   assert.ok(!VENUE_KINDS.includes(DOWNTOWN_VENUE_KIND))
+})
+
+// ── Campus Bord ─────────────────────────────────────────────────────────────
+
+// The made-up answer in the board's shape (test/campusEventsIngest.test.mjs),
+// read as the 18:41 UTC run on 2026-12-04 reads it.
+const CAMPUS_BORD = campusBordListings(fixture('campus-events-campusbord.json'), new Date('2026-12-04T18:41:00.000Z'))
+const CAMPUS_BORD_SOURCE = sourceByKey('campus_bord')
+const bord = (title) => one(normalizeListing(CAMPUS_BORD_SOURCE, CAMPUS_BORD.find((raw) => raw.title === title)))
+const bordListing = (fields) => one(normalizeListing(CAMPUS_BORD_SOURCE, { id: 'x', title: 'Meetup', start: '2026-12-07T23:00:00.000Z', ...fields }))
+
+test("a Campus Bord listing is a row keyed by the board's id and linked to its page there, with a short blurb", () => {
+  const cocoa = bord('Finals Cocoa Break')
+  assert.deepEqual(Object.keys(cocoa.row).sort(), COLUMNS)
+  const id = '9f2b6c1e4d7a8b3c5e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d'
+  assert.deepEqual(
+    [cocoa.row.source_key, cocoa.row.external_uid, cocoa.row.dedupe_key, cocoa.row.source_url],
+    ['campus_bord', id, `campus_bord:${id}`, `https://campusbord.com/event/${id}`],
+  )
+  assert.deepEqual(
+    [cocoa.row.title, cocoa.row.starts_at, cocoa.row.ends_at, cocoa.row.location, cocoa.row.all_day, cocoa.row.venue_kind],
+    ['Finals Cocoa Break', '2026-12-04T20:00:00.000Z', '2026-12-04T22:00:00.000Z', 'Campus Center 450A', false, 'indy_campus'],
+  )
+  assert.equal(bord('Late Night Robot Build').row.description, 'Bring a laptop; we will wire the drive train.')
+  // A long description is cut at a word within 280 characters; the rest stays on the board.
+  const blurb = bord('Resume Review Drop-In').row.description
+  assert.ok(blurb.length <= 280, `${blurb.length} characters`)
+  assert.ok(blurb.startsWith('Bring a printed copy of your resume'))
+  assert.ok(blurb.endsWith(`Walk in any time during the${String.fromCharCode(0x2026)}`))
+  // A series is one title from one organizer.
+  const series = (org, start) => bordListing({ title: 'Study Hall', org, start }).row.series_key
+  assert.equal(series('Example Tutoring Club', '2026-12-07T23:00:00.000Z'), series('Example Tutoring Club', '2026-12-14T23:00:00.000Z'))
+  assert.notEqual(series('Example Tutoring Club', '2026-12-07T23:00:00.000Z'), series('Another Club', '2026-12-07T23:00:00.000Z'))
+  assert.equal(bordListing({ title: 'Officer Meeting' }).row.open_to_all, false)
+  assert.equal(normalizeCampusBordEvent(null), null)
+})
+
+test("Campus Bord's tags give a kind where they name one, the specific before Social; Food and the schools name none", () => {
+  assert.deepEqual(
+    ['Finals Cocoa Break', 'Late Night Robot Build', 'Resume Review Drop-In', 'Board Game Night', 'Welcome Back Mixer'].map((title) => bord(title).row.category),
+    ['social', 'academic', 'career', 'social', 'arts_culture'],
+  )
+  assert.equal(bordListing({ tags: ['Sport', 'Social'] }).row.category, 'sports_fitness')
+  assert.equal(bordListing({ tags: ['Cultural'] }).row.category, 'arts_culture')
+  assert.equal(bordListing({ tags: ['Food', 'Purdue', 'IU'] }).row.category, null)
+  assert.equal(bordListing({}).row.category, null)
+})
+
+test("Campus Bord's Food tag with \"free\" in the text is free food by rule, never the board's own word", () => {
+  // "Hot cocoa and cookies ..., free for every student", tagged Food.
+  const cocoa = bord('Finals Cocoa Break')
+  assert.deepEqual([cocoa.row.free_food, cocoa.sourceFreeFood], [true, false])
+  // Tagged Food, but sold at the door.
+  assert.equal(bord('Board Game Night').row.free_food, false)
+  // Free without the Food tag is free entry; the keyword matcher needs no tag.
+  assert.equal(bordListing({ description: 'Free entry for every student.', tags: ['Career'] }).row.free_food, false)
+  assert.equal(bordListing({ description: 'Pizza at 8.', tags: ['Academic'] }).row.free_food, true)
+  // So Jev's answer may replace it: the plan names no Campus Bord row as stated by the source.
+  assert.equal(planCampusEvents({ campus_bord: CAMPUS_BORD }).sourceFreeFood.size, 0)
+})
+
+test('Campus Bord listings are placed by their rooms, taken at their word with nothing to place them, and dropped when away', () => {
+  assert.deepEqual(planCampusEvents({ campus_bord: CAMPUS_BORD }).sources[0], {
+    key: 'campus_bord', listings: 7, skipped: 1, keptBy: { place: 3, scope: 2 }, droppedBy: { away: 1 }, merged: 0, rows: 5,
+  })
+  assert.deepEqual(bord('Late Night Robot Build').indianapolis, { keep: true, by: 'place' })
+  assert.deepEqual(bord('Welcome Back Mixer').indianapolis, { keep: true, by: 'scope' })
+  assert.deepEqual(bord('Engineering Exam Review').indianapolis, { keep: false, by: 'away' })
+  // The listing whose times the board left unreadable has no row.
+  assert.deepEqual(normalizeListing(CAMPUS_BORD_SOURCE, CAMPUS_BORD.find((raw) => raw.title === 'Game Swap')), [])
+})
+
+test("a Campus Bord copy collapses into the calendar's row and lends it no text: its blurb shows only under its own credit", () => {
+  const purdue = listed('purdue_events', 7, 'Finals Cocoa Break', '2026-12-04T20:00:00.000Z', 'Campus Center 450A')
+  const copy = bord('Finals Cocoa Break').row
+  const { rows, collapsed } = collapseDuplicates([copy, purdue])
+  assert.deepEqual(rows.map((row) => row.dedupe_key), ['purdue_events:7'])
+  assert.deepEqual(collapsed.map(({ kept, dropped }) => [kept, dropped]), [['purdue_events:7', copy.dedupe_key]])
+  assert.equal(rows[0].description, null)
+  assert.equal(rows[0].ends_at, '2026-12-04T22:00:00.000Z')
+  // Another source's copy still lends its text.
+  const me = listed('purdueme', 9, 'Finals Cocoa Break', '2026-12-04T20:00:00.000Z', 'Campus Center 450A', { description: 'Cocoa on us.' })
+  assert.equal(collapseDuplicates([me, purdue]).rows[0].description, 'Cocoa on us.')
 })
