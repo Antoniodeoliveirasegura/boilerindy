@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { getAdminOverview, clearAdminPurdueLink } from '../../lib/adminApi'
 import { AlertBanner, PageHeader } from './adminShared'
+import CampusBordCard from './CampusBordCard'
 import Icon from '../../components/Icons'
 import { useConfirm } from '../../hooks/useConfirm'
 import PageTitle from '../../components/PageTitle'
@@ -213,6 +214,7 @@ export default function AdminOverview() {
                 </button>
               </form>
             </section>
+            <CampusBordCard />
           </div>
         </>
       )}

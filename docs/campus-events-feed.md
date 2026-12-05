@@ -46,7 +46,7 @@ adds `shared=1` to its read (a change in `boilerindy-app`).
 | Rule | Detail |
 |---|---|
 | Not over | Its end, or for an all-day row with no end the end of its day, or else its start, is now or later. A row still running from an earlier day (a gallery exhibit) is listed under Today, its clock line saying until when, and the details card "On now · until ...". Both pages now treat the student's own rows the same way, so an event in progress stays listed until it ends. |
-| Fresh | Written by the ingest within the last 26 hours: four missed 6-hourly runs and two hours' grace. An older row belongs to a source that has been failing for a day, and may have been cancelled or moved since. Campus Bord, read once a day, has no runs to spare: one missed read hides its rows until the next day's ([Campus Bord](#campus-bord)). |
+| Fresh | Written by the ingest within the last 26 hours: four missed 6-hourly runs and two hours' grace. An older row belongs to a source that has been failing for a day, and may have been cancelled or moved since. Campus Bord, read once a day at 11:15 in Indianapolis, has no runs to spare: one missed read hides its rows from 13:15 the next day until Read now on the admin overview or the next day's read ([Campus Bord](#campus-bord)). |
 | Reachable | `venue_kind` is not `west_lafayette` or `elsewhere` (Mackey Arena, an Indianapolis club's away game). `online` and `unknown` are listed, and `downtown` too while `CAMPUS_EVENTS_DOWNTOWN` is on ([Downtown events](#downtown-events)). |
 | Open | `open_to_all` is not `false` (a practice, a rehearsal, an officer meeting, and with Jev on an event for staff or instructors). `NULL` is listed. |
 | Once per series | One row per `series_key`, its next occurrence, so a weekly class is listed once. |
@@ -190,7 +190,7 @@ label and pill, and every rule below applies to them alike.
 ## Campus Bord
 
 Campus Bord's rows (`source_key` `campus_bord`), which the ingest reads once a
-day with `CAMPUS_EVENTS_CAMPUS_BORD` on
+day, at 11:15 in Indianapolis, with `CAMPUS_EVENTS_CAMPUS_BORD` on
 ([campus-events-ingest.md](campus-events-ingest.md#campus-bord)), are listed by
 every rule above, with the credit and the link its owner agreed to:
 

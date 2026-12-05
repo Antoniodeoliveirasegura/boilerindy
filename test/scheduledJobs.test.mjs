@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js'
 import { createServerClient, dataApiFromEnv } from '../src/dataApi.mjs'
 import {
+  CAMPUS_BORD_LABEL,
   INGEST_LABEL,
   INGEST_SLOT,
   KEEP_ALIVE_LABEL,
@@ -86,14 +87,15 @@ const settle = () => new Promise((resolve) => setImmediate(resolve))
 const quietHour = async () => ({ status: 200, body: { ok: true, scanned: 3, due: 0, durationMs: 12 } })
 const ingested = async () => ({ status: 200, body: { ok: true } })
 
-// Starts the three jobs at `iso` and hands back what a test needs to drive them.
-function started(iso, { runResync = quietHour, runIngest = ingested, answer = oneUser, authMs = 0 } = {}) {
+// Starts the jobs at `iso` and hands back what a test needs to drive them;
+// Campus Bord's read only when `readCampusBord` is handed in.
+function started(iso, { runResync = quietHour, runIngest = ingested, readCampusBord, answer = oneUser, authMs = 0 } = {}) {
   const clock = fakeClock(iso)
   const { timers, schedule, cancel, armed, fire } = fakeTimers()
   const { lines, log } = fakeLog()
   const auth = fakeSupabase({ clock, answer, authMs })
-  const stop = startScheduledJobs({ runResync, runIngest, supabase: auth.client, log, now: clock.now, schedule, cancel })
-  const [resyncTimer, ingestTimer, keepAliveTimer] = timers
+  const stop = startScheduledJobs({ runResync, runIngest, readCampusBord, supabase: auth.client, log, now: clock.now, schedule, cancel })
+  const [resyncTimer, ingestTimer, keepAliveTimer, campusBordTimer] = timers
   const drive = (timer) => ({ fn: timer.fn, armed: () => armed(timer.fn), fire: () => fire(armed(timer.fn)[0]) })
   return {
     clock,
@@ -104,6 +106,7 @@ function started(iso, { runResync = quietHour, runIngest = ingested, answer = on
     resync: drive(resyncTimer),
     ingest: drive(ingestTimer),
     keepAlive: drive(keepAliveTimer),
+    campusBord: campusBordTimer && drive(campusBordTimer),
   }
 }
 
@@ -169,7 +172,7 @@ test('the timers wait for the next slot, never hold the process open, and one li
   assert.deepEqual(authCalls, [], 'starting calls nothing; the first keep-alive waits for its slot')
 })
 
-test('each slot runs its job with the label its warnings carry, then waits for the same slot again', async () => {
+test('each slot runs its job with the label its warnings carry and the slot it is for, then waits for the same slot again', async () => {
   const calls = []
   const jobs = started('2026-11-30T10:20:00.000Z', {
     runResync: async (o) => {
@@ -190,8 +193,8 @@ test('each slot runs its job with the label its warnings carry, then waits for t
   await settle()
   assert.deepEqual(jobs.ingest.armed().map((t) => t.ms), [6 * HOUR], 'the next ingest at 18:41')
   assert.deepEqual(calls, [
-    ['resync', { source: '[resync] in-process run' }],
-    ['ingest', { source: '[campus-events] in-process run' }],
+    ['resync', { source: '[resync] in-process run', at: at('2026-11-30T11:17:00.000Z') }],
+    ['ingest', { source: '[campus-events] in-process run', at: at('2026-11-30T12:41:00.000Z') }],
   ])
   assert.equal(RESYNC_LABEL, '[resync] in-process run')
   assert.equal(INGEST_LABEL, '[campus-events] in-process run')
@@ -381,8 +384,8 @@ test('the keep-alive goes to Supabase Auth with the service role key, never to t
   assert.deepEqual(lines.error, [])
 })
 
-test('the stop function cancels the three timers, a re-armed one too', async () => {
-  const jobs = started('2026-11-30T10:20:00.000Z')
+test('the stop function cancels every timer, a re-armed one too', async () => {
+  const jobs = started('2026-11-30T10:20:00.000Z', { readCampusBord: async () => ({ status: 200, body: {} }) })
   jobs.clock.set('2026-11-30T11:17:00.000Z')
   jobs.resync.fire()
   await settle()
@@ -393,7 +396,42 @@ test('the stop function cancels the three timers, a re-armed one too', async () 
   assert.deepEqual(jobs.resync.armed(), [])
   assert.deepEqual(jobs.ingest.armed(), [])
   assert.deepEqual(jobs.keepAlive.armed(), [])
+  assert.deepEqual(jobs.campusBord.armed(), [])
   assert.ok(jobs.timers.filter((t) => !t.fired).every((t) => t.cancelled))
+})
+
+test("with Campus Bord's read handed in, it runs at 11:15 in Indianapolis every day, across the clock change, and the start line says so", async () => {
+  const reads = []
+  const answers = [
+    { status: 200, body: { ok: true } },
+    { status: 409, body: { error: { message: 'Campus Bord was already read today. It is read once a day.', status: 409 } } },
+  ]
+  const jobs = started('2026-10-31T10:20:00.000Z', {
+    readCampusBord: async (o) => {
+      reads.push(o)
+      return answers.shift() ?? { status: 200, body: {} }
+    },
+  })
+  assert.equal(jobs.timers.length, 4)
+  assert.ok(jobs.timers.every((t) => t.unrefed))
+  // 11:15 EDT on October 31 is 15:15 UTC.
+  assert.deepEqual(jobs.campusBord.armed().map((t) => t.ms), [4 * HOUR + 55 * MINUTE])
+  assert.match(jobs.lines.log[0], /; Campus Bord's daily read at 11:15 in Indianapolis, next 15:15 UTC$/)
+
+  // The slot fires a moment early: the read is told the slot, and runs once.
+  jobs.clock.set('2026-10-31T15:14:59.990Z')
+  jobs.campusBord.fire()
+  await settle()
+  assert.deepEqual(reads, [{ source: CAMPUS_BORD_LABEL, at: at('2026-10-31T15:15:00.000Z') }])
+  // The clocks go back on November 1: 11:15 EST is 16:15 UTC, 25 hours on.
+  assert.deepEqual(jobs.campusBord.armed().map((t) => t.ms), [25 * HOUR + 10])
+
+  jobs.clock.set('2026-11-01T16:15:00.000Z')
+  jobs.campusBord.fire()
+  await settle()
+  assert.deepEqual(jobs.lines.log.slice(1), ["[campus-events] Campus Bord's daily read: skipped. Campus Bord was already read today. It is read once a day."])
+  assert.deepEqual(jobs.campusBord.armed().map((t) => t.ms), [24 * HOUR])
+  assert.equal(CAMPUS_BORD_LABEL, "[campus-events] Campus Bord's daily read")
 })
 
 test('it refuses to start without both runners and the Supabase client', () => {
@@ -404,11 +442,11 @@ test('it refuses to start without both runners and the Supabase client', () => {
   }
 })
 
-test('the switch is off unless set: server.mjs starts the jobs only behind SCHEDULED_JOBS_IN_PROCESS, and .env.example ships it off', () => {
+test("the switch is off unless set: server.mjs starts the jobs only behind SCHEDULED_JOBS_IN_PROCESS, Campus Bord's read only with CAMPUS_EVENTS_CAMPUS_BORD on too, and .env.example ships it off", () => {
   const server = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
   const calls = server.split('\n').filter((line) => line.includes('startScheduledJobs(') && !line.startsWith('import '))
   assert.deepEqual(calls, [
-    "  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, supabase })",
+    "  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, readCampusBord: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD') ? campusEventsRouter.readCampusBord : null, supabase })",
   ])
   // The keep-alive's client is the server's one client, whose Auth calls go to
   // Supabase whatever DATA_API_URL says.

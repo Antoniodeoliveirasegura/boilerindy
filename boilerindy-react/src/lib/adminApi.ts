@@ -63,6 +63,35 @@ export function clearAdminPurdueLink(input: {
   })
 }
 
+/** Campus Bord's one read a day, as the server sees it (campusBordStatus in src/routes/campusEvents.mjs). */
+export type CampusBordStatus = {
+  /** CAMPUS_EVENTS_CAMPUS_BORD */
+  enabled: boolean
+  /** The server's timer reads it daily (SCHEDULED_JOBS_IN_PROCESS). */
+  scheduled: boolean
+  /** On the campus clock, "11:15". */
+  readAt: string
+  nextReadAt: string | null
+  /** When today's read succeeded, or null. */
+  readTodayAt: string | null
+  /** The server process's last read, which a restart forgets. */
+  lastRead: { at: string; ok: boolean; listings: number; merged: number; rows: number; error: string | null } | null
+  canRead: boolean
+  /** Why Read now is off, or null. */
+  blocked: string | null
+}
+
+export async function getAdminCampusBord(): Promise<CampusBordStatus> {
+  const data = (await authRequest('/api/admin/campus-bord')) as { campusBord: CampusBordStatus }
+  return data.campusBord
+}
+
+/** Reads Campus Bord now; the answer is the status after the read. */
+export async function readAdminCampusBord(): Promise<CampusBordStatus> {
+  const data = (await authRequest('/api/admin/campus-bord/read', { method: 'POST' })) as { campusBord: CampusBordStatus }
+  return data.campusBord
+}
+
 // Soft-delete moderation: list content users soft-deleted, then restore it or
 // permanently (hard) delete it. `type` must match the server whitelist.
 export type DeletedContentType = 'board' | 'marketplace' | 'lost-found' | 'guide' | 'deals' | 'study-groups'

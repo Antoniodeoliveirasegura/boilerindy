@@ -818,14 +818,17 @@ app.use(sourcesRouter)
 // CAMPUS_EVENTS_LIBRARY (off by default) the Central Library's; until README
 // step 49 has run a real run leaves them out with one log line.
 // CAMPUS_EVENTS_CAMPUS_BORD (off by default) adds Campus Bord's events, read
-// once a day by the 18:41 UTC run, as its owner asked.
+// once a day at 11:15 in Indianapolis, as its owner asked: by the in-process
+// timer, or by an admin's hand from the admin overview (GET and POST
+// /api/admin/campus-bord).
 // CAMPUS_EVENTS_CLASSIFY (off by default; `shadow` stores the verdicts without
 // using them) with TYPESAFE_API_KEY asks Jev about each new or edited listing
 // (src/campusEventsClassify.mjs). The router also carries the ingest as
-// campusEventsRouter.runIngest, which the listen callback below puts on a
-// timer with SCHEDULED_JOBS_IN_PROCESS on.
+// campusEventsRouter.runIngest and Campus Bord's read as
+// campusEventsRouter.readCampusBord, which the listen callback below puts on
+// timers with SCHEDULED_JOBS_IN_PROCESS on.
 const classifyCampusEvents = createCampusEventsClassifier({ apiKey: process.env.TYPESAFE_API_KEY, setting: process.env.CAMPUS_EVENTS_CLASSIFY })
-const campusEventsRouter = createCampusEventsRouter({ supabase, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, clubDirectoryCache, engageEnabled: engageSourcesFromSetting(process.env.CAMPUS_EVENTS_ENGAGE), downtownEnabled: envSwitch('CAMPUS_EVENTS_DOWNTOWN'), libraryEnabled: envSwitch('CAMPUS_EVENTS_LIBRARY'), campusBordEnabled: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD'), classify: classifyCampusEvents })
+const campusEventsRouter = createCampusEventsRouter({ supabase, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, clubDirectoryCache, engageEnabled: engageSourcesFromSetting(process.env.CAMPUS_EVENTS_ENGAGE), downtownEnabled: envSwitch('CAMPUS_EVENTS_DOWNTOWN'), libraryEnabled: envSwitch('CAMPUS_EVENTS_LIBRARY'), campusBordEnabled: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD'), campusBordTimer: envSwitch('SCHEDULED_JOBS_IN_PROCESS'), classify: classifyCampusEvents, requireAuth, requireAdmin, adminWriteRateLimit })
 app.use(campusEventsRouter)
 
 // ── The student's calendar, classes, tasks, grades, degree and schedule edits ──
@@ -1245,5 +1248,6 @@ app.listen(port, host, async (err) => {
   // and the Supabase Auth call every 6 hours that keeps the Free project from
   // pausing (src/scheduledJobs.mjs). Off by default; once it is on and the log shows
   // the line, pause the two pg_cron jobs (docs/scheduled-jobs-in-process.md).
-  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, supabase })
+  // With CAMPUS_EVENTS_CAMPUS_BORD on, Campus Bord's daily read at 11:15 too.
+  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, readCampusBord: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD') ? campusEventsRouter.readCampusBord : null, supabase })
 })

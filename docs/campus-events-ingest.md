@@ -51,9 +51,10 @@ ingest on its own timer, always a real run, which needs no token
      `CAMPUS_EVENTS_LIBRARY` both on. One request for its teen and adult events
      over 60 days ([The Central Library](#the-central-library)).
    - Campus Bord, a student-run board of campus events: `campus_bord`, only
-     with `CAMPUS_EVENTS_CAMPUS_BORD` on, and only by the run that starts
-     between 11:00 and 17:00 in Indianapolis, so once a day, as its owner
-     asked. One request ([Campus Bord](#campus-bord)).
+     with `CAMPUS_EVENTS_CAMPUS_BORD` on, and only by its own run once a day,
+     at 11:15 in Indianapolis or by an admin's hand after that, as its owner
+     asked; the 6-hourly runs never read it. One request
+     ([Campus Bord](#campus-bord)).
 2. **Plan** (`src/sharedEvents.mjs`, pure). Each listing becomes a row, the
    Indianapolis filter keeps or drops it, one source's repeated ids merge, and
    one event listed twice collapses into one row ([Duplicates](#duplicates)).
@@ -334,14 +335,21 @@ clubs and offices post campus events and its moderators approve them, only with
 agreed by 2026-12-04 to its approved events being listed here, on terms the
 source keeps:
 
-- **Once a day.** The moderators approve the day's new events by 11:00, so only
-  a run that starts between 11:00 and 17:00 on the campus clock reads the board
-  (`readWindow` on the source, `inReadWindow` in `src/campusEventsIngest.mjs`).
-  With the cron and the in-process timer at minute 41 every 6 hours, that is
-  the 18:41 UTC run alone: 13:41 in winter, 14:41 in summer. The other three
-  runs neither fetch it nor name it in their summary, and leave its rows as
-  they are. A run started by hand in those hours, a dry run included, reads it
-  again, so keep those rare while the switch is on.
+- **Once a day.** The moderators approve the day's new events by 11:00, so the
+  board is read by a full run of its own at 11:15 on the campus clock
+  (`CAMPUS_BORD_READ_AT` in `src/sharedEvents.mjs`): 16:15 UTC in winter,
+  15:15 in summer. The in-process timer starts it
+  (`SCHEDULED_JOBS_IN_PROCESS`, [scheduled-jobs-in-process.md](scheduled-jobs-in-process.md)),
+  and an admin may start it from the admin overview's Campus Bord card ("Read
+  now") once 11:15 has passed while no read has succeeded that day, for a day
+  the timer missed (a deploy at 11:15) or whose read failed. A failed read does
+  not count. The router holds the rule (`readCampusBord` in
+  `src/routes/campusEvents.mjs`): it knows today's read from its own record,
+  or after a restart from the newest `last_seen_at` among Campus Bord's rows,
+  and two reads at once cannot both pass. The 6-hourly runs, the cron route
+  and dry runs never ask for the board: they neither fetch it nor name it in
+  their summary, and leave its rows as they are. Without the in-process timer,
+  only an admin's hand reads it.
 - **Credit and a link.** Every row reads "via Campus Bord" and links to its
   page on the board, `https://campusbord.com/event/<id>`, and `/events` points
   clubs to the board's submit page while its rows are listed
@@ -384,12 +392,16 @@ the source.
 
 ### Turning Campus Bord on (owner)
 
-1. Set `CAMPUS_EVENTS_CAMPUS_BORD=on` on Render and redeploy.
-2. Wait for the next 18:41 UTC run. Its log line ends with
-   `campus_bord=<rows>`, and `/events` lists the rows as "via Campus Bord"
-   under Purdue, with the line pointing clubs to the board. A dry run between
-   11:00 and 17:00 in Indianapolis shows them first, as a second read that
-   day: do it once, on the day the switch goes on, or not at all.
+1. Set `CAMPUS_EVENTS_CAMPUS_BORD=on` on Render and redeploy ("Save and
+   deploy", or Manual Deploy > Deploy latest commit: a restart alone keeps the
+   old settings). With `SCHEDULED_JOBS_IN_PROCESS` on, the boot line
+   `[scheduled-jobs] ...` ends with "Campus Bord's daily read at 11:15 in
+   Indianapolis, next HH:MM UTC".
+2. Wait for 11:15 in Indianapolis, or after it press Read now on the admin
+   overview's Campus Bord card. The read's log line ends with
+   `campus_bord=<rows>`, the card says what it found, and `/events` lists the
+   rows as "via Campus Bord" under Purdue, with the line pointing clubs to the
+   board.
 
 Back to `off`, the fetch stops and the rows age out of every read within 26
 hours; `delete from campus_events where source_key = 'campus_bord';` removes
@@ -683,14 +695,14 @@ of two versions are never mixed.
   Jaguars' file) and about 25 more with it on, one more for the park with
   `CAMPUS_EVENTS_DOWNTOWN` on, and one for the Central Library with
   `CAMPUS_EVENTS_LIBRARY` on too. Campus Bord is the exception: one request,
-  in the day's 18:41 UTC run alone.
+  in its own run once a day.
 - Campus Bord's text carries no end date, and the board dates an event under
   way since an earlier day as today, so a listing over several days reads as
   one day, today's while it runs.
 - Read once a day, Campus Bord's rows are about 24 hours old at each read, and
   the read path hides a row 26 hours after the run that last saw it. A daily
-  read that fails or never runs leaves them unlisted from about 20:41 UTC the
-  next day until the following day's read.
+  read that fails or never runs leaves them unlisted from 13:15 in
+  Indianapolis the next day until Read now or the following day's read.
 - White River State Park is read as its one robots-allowed page, the 50
   soonest listings over two years (27 on 2026-10-24, 97 on two pages on
   2026-11-30). That page holds all of the 60 days while it runs past them;
@@ -710,8 +722,8 @@ window of 31 days, the athletics, PurdueME and the park's windows of 60 days).
 robots.txt disallows; a source's own `maxPages` (PurdueME's 5) overrides its
 platform's. The Events Calendar's paging also ends at a page that runs past
 the window, since its list is in start order. `MAX_PAGES.ics` is 1: a
-calendar file is one request. `MAX_PAGES.campusbord` is 1, and Campus Bord's
-`readWindow` keeps it to one run a day: its owner asked to be read once a day.
+calendar file is one request. `MAX_PAGES.campusbord` is 1, and
+`CAMPUS_BORD_READ_AT` sets the one read a day its owner asked for.
 `complete: false` with "more than N
 pages" means a source outgrew its page cap. The cron's `pg_net` timeout is 180
 seconds. A run with Engage off took 14 s on 2026-10-17; with it on a run reads
