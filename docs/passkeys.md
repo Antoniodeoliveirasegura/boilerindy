@@ -73,8 +73,10 @@ change under a live feature. Then, in this order:
    - Relying Party Display Name: `BoilerIndy`;
    - Relying Party ID: `boilerindy.app` (no scheme or path; changing it
      later makes every existing passkey unusable);
-   - Relying Party Origins: `https://www.boilerindy.app`. Add the apex,
-     `https://boilerindy.app`, only if it ever serves pages itself.
+   - Relying Party Origins: `https://www.boilerindy.app,https://boilerindy.app`
+     (comma-separated). The website signs from www; the iOS app's passkey
+     sheet reports the apex as its origin, so without it every passkey
+     sign-in and registration in the app fails. Both set 2026-12-06.
 2. Render: `PASSKEY_SIGN_IN=on`, then let the service restart.
 3. Vercel > `boilerindy` > Settings > Environment Variables, Production:
    `VITE_PASSKEYS=on`, then redeploy production (it is read at build time).
