@@ -154,6 +154,7 @@ async function withApp(options, run) {
     adminEmails = [],
     twoFactor = false,
     syncGate = false,
+    passkeys = false,
     production = false,
     emailConfigured = true,
     // Sends that throw, as a Resend outage would, before the rest go through.
@@ -377,6 +378,7 @@ async function withApp(options, run) {
       signInCodeMailWindow,
       loginTwoFactorEnabled: twoFactor,
       loginTwoFactorSyncGate: syncGate,
+      passkeySignIn: passkeys,
       twoFactorSecret: 'auth-router-test-two-factor-secret',
       sendEmail,
       isEmailConfigured: () => emailConfigured,
@@ -1552,6 +1554,22 @@ test('sync gate: off, a password token still signs in; on, it is refused unless 
     const cookie = await sessionFor({ userId: U1, authAt: new Date().toISOString() })
     const resumed = await call('POST', '/api/auth/supabase-sync', { cookie, body, headers: { Authorization: `Bearer ${password}` } })
     assert.equal(resumed.body.reused, true)
+  })
+})
+
+test('sync gate: a passkey token passes it only while PASSKEY_SIGN_IN is on', async () => {
+  const passkey = fakeJwt(['passkey'])
+  const tokens = { [passkey]: TOKEN_USER }
+  const sync = { body: { supabaseUserId: U1, email: 'pete@example.com' }, headers: { Authorization: `Bearer ${passkey}` } }
+  await withApp({ seed: { users: [STUDENT] }, tokens, twoFactor: true, syncGate: true }, async ({ call }) => {
+    const refused = await call('POST', '/api/auth/supabase-sync', sync)
+    assert.equal(refused.status, 401)
+    assert.equal(refused.body.error.code, 'two-factor-required')
+  })
+  await withApp({ seed: { users: [STUDENT] }, tokens, twoFactor: true, syncGate: true, passkeys: true }, async ({ call }) => {
+    const res = await call('POST', '/api/auth/supabase-sync', sync)
+    assert.equal(res.status, 200)
+    assert.ok(res.sessionCookie, 'the passkey sign-in got a session')
   })
 })
 

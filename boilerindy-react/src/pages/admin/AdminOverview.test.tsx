@@ -10,6 +10,12 @@ import { getAdminOverview } from '../../lib/adminApi'
 vi.mock('../../lib/adminApi', () => ({
   getAdminOverview: vi.fn(async () => ({ overview: { newLeads: 0, pendingCampaigns: 0, activeCampaigns: 0, advertisers: 0 } })),
   clearAdminPurdueLink: vi.fn(),
+  // The Campus Bord card (CampusBordCard.test.tsx), switched off.
+  getAdminCampusBord: vi.fn(async () => ({
+    enabled: false, scheduled: false, readAt: '11:15', nextReadAt: null, readTodayAt: null, lastRead: null, canRead: false,
+    blocked: 'Campus Bord is switched off on the server (CAMPUS_EVENTS_CAMPUS_BORD).',
+  })),
+  readAdminCampusBord: vi.fn(),
 }))
 
 afterEach(cleanup)

@@ -2,6 +2,7 @@ import { queryOptions, useMutation, useQuery, useQueryClient, type QueryClient }
 import { useAuth } from '../../context/AuthContext'
 import { authRequest, type ApiRequestError } from '../authApi'
 import { applyFollow, normalizeClubFollows, organizationKeyOf, type Club, type ClubFollows } from '../clubs'
+import { listPasskeys } from '../supabase'
 import { shouldRetry } from '../queryClient'
 
 // The signed-in reads that several pages repeat, through the query cache
@@ -97,6 +98,7 @@ export const userKeys = {
   purdueEmail: (userId: string) => ['me', userId, 'purdue-email'] as const,
   diningFavorites: (userId: string) => ['me', userId, 'dining-favorites'] as const,
   clubFollows: (userId: string) => ['me', userId, 'club-follows'] as const,
+  passkeys: (userId: string) => ['me', userId, 'passkeys'] as const,
   /** Every calendar window, whatever its params: the prefix a follow invalidates. */
   calendars: (userId: string) => ['me', userId, 'calendar'] as const,
 }
@@ -170,6 +172,21 @@ export function myBlocksQuery(userId: string | null) {
       return Array.isArray(data?.blocks) ? data.blocks : []
     },
     enabled: Boolean(userId),
+  })
+}
+
+/**
+ * The account's passkeys, for the Passkeys card in Settings (issue #446).
+ * Read from Supabase Auth with this browser's Supabase session, not from the
+ * API, so a 401 does not send the browser to sign in. No retries: without a
+ * Supabase session every try fails the same way.
+ */
+export function myPasskeysQuery(userId: string | null) {
+  return queryOptions({
+    queryKey: userKeys.passkeys(userId ?? ''),
+    queryFn: listPasskeys,
+    enabled: Boolean(userId),
+    retry: false,
   })
 }
 
@@ -326,6 +343,11 @@ export function useTaskMeta() {
 
 export function useMyBlocks() {
   return useQuery(myBlocksQuery(useUserId()))
+}
+
+export function useMyPasskeys({ enabled = true }: { enabled?: boolean } = {}) {
+  const userId = useUserId()
+  return useQuery({ ...myPasskeysQuery(userId), enabled: enabled && Boolean(userId) })
 }
 
 export function usePurdueEmailStatus() {

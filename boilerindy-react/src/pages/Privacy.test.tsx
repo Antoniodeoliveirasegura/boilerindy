@@ -64,6 +64,17 @@ describe('Privacy service providers', () => {
   })
 })
 
+// Issue #446 - Supabase keeps a passkey's public key and its details, and
+// nothing biometric leaves the device.
+describe('Privacy passkeys', () => {
+  test('say what Supabase stores for a passkey and that biometrics stay on the device', () => {
+    renderAt('/privacy')
+    const account = screen.getByText(/When you create an account we store your email/).textContent || ''
+    expect(account).toMatch(/If you add a passkey,\s+Supabase stores its public key and ID, a name for it/)
+    expect(account).toMatch(/fingerprint, face and device PIN never leave your device/)
+  })
+})
+
 // Issue #16 - following a club stores the clubs with the account, so the
 // policy says where they are kept and that deleting the account deletes them.
 describe('Privacy followed clubs', () => {

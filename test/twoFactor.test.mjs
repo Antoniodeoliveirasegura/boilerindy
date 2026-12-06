@@ -185,6 +185,16 @@ test('password-only Supabase tokens need a code; Google and email-link tokens do
   assert.equal(tokenNeedsSignInCode(recovery), false)
 })
 
+test('a passkey token skips the code only while PASSKEY_SIGN_IN is on', () => {
+  const passkey = fakeJwt({ amr: [{ method: 'passkey', timestamp: 1 }] })
+  assert.equal(tokenNeedsSignInCode(passkey), true)
+  assert.equal(tokenNeedsSignInCode(passkey, { passkeys: false }), true)
+  assert.equal(tokenNeedsSignInCode(passkey, { passkeys: true }), false)
+  // The switch adds the passkey method and nothing else.
+  assert.equal(tokenNeedsSignInCode(fakeJwt({ amr: [{ method: 'password', timestamp: 1 }] }), { passkeys: true }), true)
+  assert.equal(tokenNeedsSignInCode(fakeJwt({ amr: ['passkey'] }), { passkeys: true }), false)
+})
+
 test('tokens without a readable amr claim need a code', () => {
   assert.equal(tokenNeedsSignInCode('not-a-jwt'), true)
   assert.equal(tokenNeedsSignInCode(fakeJwt({ sub: 'x' })), true)

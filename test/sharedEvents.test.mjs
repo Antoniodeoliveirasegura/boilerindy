@@ -963,7 +963,7 @@ test('db/supabase-campus-events-downtown.sql adds downtown to the venue_kind CHE
 // ── Campus Bord ─────────────────────────────────────────────────────────────
 
 // The made-up answer in the board's shape (test/campusEventsIngest.test.mjs),
-// read as the 18:41 UTC run on 2026-12-04 reads it.
+// read at 13:41 in Indianapolis on 2026-12-04.
 const CAMPUS_BORD = campusBordListings(fixture('campus-events-campusbord.json'), new Date('2026-12-04T18:41:00.000Z'))
 const CAMPUS_BORD_SOURCE = sourceByKey('campus_bord')
 const bord = (title) => one(normalizeListing(CAMPUS_BORD_SOURCE, CAMPUS_BORD.find((raw) => raw.title === title)))

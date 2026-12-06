@@ -65,6 +65,13 @@ export const VENUE_KINDS = Object.freeze(['indy_campus', 'west_lafayette', 'onli
 // column's CHECK.
 export const DOWNTOWN_VENUE_KIND = 'downtown'
 
+// Campus Bord's one read a day, on the campus clock: its moderators approve
+// the day's new events by 11:00, so 11:15 reads them the same morning. The
+// in-process timer reads it then (src/scheduledJobs.mjs), and an admin may by
+// hand once that time has passed and no read has succeeded that day
+// (readCampusBord in src/routes/campusEvents.mjs).
+export const CAMPUS_BORD_READ_AT = Object.freeze({ hour: 11, minute: 15 })
+
 /**
  * Every source the ingest knows, in the order a cross-source duplicate is
  * resolved: the first one listing an event keeps it. `indianapolisScope` means
@@ -191,11 +198,9 @@ export const SOURCES = Object.freeze([
     // Read only with CAMPUS_EVENTS_CAMPUS_BORD on. Its owner agreed by
     // 2026-12-04 to its approved events being listed here, each credited to it
     // and linked to its page there, if it is read once a day: its moderators
-    // approve the day's new events by 11:00. So only a run that starts between
-    // 11:00 and 17:00 on the campus clock reads it (readWindow), which with
-    // INGEST_SLOT is the 18:41 UTC run alone.
+    // approve the day's new events by 11:00. So the 6-hourly runs never read
+    // it: one run a day does, at CAMPUS_BORD_READ_AT.
     campusBord: true,
-    readWindow: Object.freeze({ fromHour: 11, toHour: 17 }),
     // The agreement covers the title, the time, the place and a short blurb,
     // the rest staying on the board; and its text shows only under its own
     // label and link, so it never fills another source's row (collapseDuplicates).

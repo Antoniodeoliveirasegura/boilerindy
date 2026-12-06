@@ -1,4 +1,12 @@
 {
+  "redirects": [
+    {
+      "source": "/:path((?!\\.well-known/).*)",
+      "has": [{ "type": "host", "value": { "eq": "boilerindy.app" } }],
+      "destination": "https://www.boilerindy.app/:path*",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "https://boilerindy-api.onrender.com/api/:path*" },
     { "source": "/auth/purdue/:path*", "destination": "https://boilerindy-api.onrender.com/auth/purdue/:path*" },
@@ -45,6 +53,12 @@
       "source": "/fonts/(.*)",
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/.well-known/apple-app-site-association",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json" }
       ]
     }
   ]

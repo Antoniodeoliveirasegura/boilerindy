@@ -36,7 +36,7 @@ const BODIES = {
   // 2026-10-26: downtown rows, read only with CAMPUS_EVENTS_DOWNTOWN on.
   'attend.indypl.org': fixture('campus-events-indypl.ics'),
   // A made-up answer in Campus Bord's shape: 5 rows planned, read only with
-  // CAMPUS_EVENTS_CAMPUS_BORD on by a run between 11:00 and 17:00 in Indianapolis.
+  // CAMPUS_EVENTS_CAMPUS_BORD on, by its daily read (readCampusBord).
   'campusbord.com': fixture('campus-events-campusbord.json'),
 }
 const CALENDAR_FILE_HOSTS = ['iuindyjags.com', 'attend.indypl.org']
@@ -45,17 +45,22 @@ const WRSP_NOW = new Date('2026-10-24T21:30:00.000Z')
 // three home games, and PurdueME's 13 rows less the one that collapses.
 const ALWAYS_ON_ROWS = 3 + 12
 
-function campusEventsTable({ upsert = () => ({ error: null }) } = {}) {
+// Only Campus Bord's read checks the table first (`select`): any other read of
+// it throws, as a query the test did not expect.
+function campusEventsTable({ upsert = () => ({ error: null }), select } = {}) {
   return (chain) => {
     const op = operation(chain)
     if (op === 'upsert') return upsert(chain)
     if (op === 'delete') return { count: 0, error: null }
+    if (op === 'select' && select) return select(chain)
     throw new Error(`unexpected ${op} on campus_events`)
   }
 }
 
+const ADMIN = { id: 'admin-1', is_admin: true }
+
 async function withApp(
-  { cronSecret = CRON_SECRET, engageEnabled = false, downtownEnabled = false, libraryEnabled = false, campusBordEnabled = false, classify = null, table = campusEventsTable(), directory = { ok: true, clubs: [] }, gate, now = NOW, answers = {} } = {},
+  { cronSecret = CRON_SECRET, engageEnabled = false, downtownEnabled = false, libraryEnabled = false, campusBordEnabled = false, campusBordTimer = false, classify = null, table = campusEventsTable(), directory = { ok: true, clubs: [] }, gate, now = NOW, answers = {}, user = ADMIN } = {},
   run,
 ) {
   const supabase = fakeSupabase({ campus_events: table })
@@ -74,6 +79,7 @@ async function withApp(
     const type = CALENDAR_FILE_HOSTS.includes(hostname) ? 'text/calendar' : 'application/json'
     return new Response(BODIES[hostname], { status: 200, headers: { 'content-type': type } })
   }
+  const limiterHits = []
   const app = express()
   app.use(express.json())
   const router = createCampusEventsRouter({
@@ -91,8 +97,23 @@ async function withApp(
     downtownEnabled,
     libraryEnabled,
     campusBordEnabled,
+    campusBordTimer,
     classify,
     ingestOptions: { fetchImpl, now, sleep: async () => {}, log: { log() {}, error() {}, warn() {} } },
+    requireAuth: (req, res, next) => {
+      if (!user) return res.status(401).json({ error: { message: 'You must sign in to access this resource.', status: 401 } })
+      req.currentUser = user
+      next()
+    },
+    // Same gate as server.mjs requireAdmin.
+    requireAdmin: (req, res, next) => {
+      if (req.currentUser?.is_admin !== true) return res.status(403).json({ error: { message: 'Admin access required.', status: 403 } })
+      next()
+    },
+    adminWriteRateLimit: (req, _res, next) => {
+      limiterHits.push(`${req.method} ${req.path}`)
+      next()
+    },
   })
   app.use(router)
   // Stands in for apiNotFound: where the route falls through to.
@@ -101,9 +122,9 @@ async function withApp(
   const server = app.listen(0)
   await new Promise((resolve) => server.once('listening', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
-  const call = async (path, { body, headers = AUTH } = {}) => {
+  const call = async (path, { body, headers = AUTH, method = 'POST' } = {}) => {
     const response = await fetch(base + path, {
-      method: 'POST',
+      method,
       headers: body === undefined ? headers : { 'Content-Type': 'application/json', ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
@@ -111,7 +132,7 @@ async function withApp(
     return { status: response.status, body: text ? JSON.parse(text) : null }
   }
   try {
-    await run({ call, supabase, fetched, fetchedUrls, cronWarnings, directoryReads: () => directoryReads, runIngest: router.runIngest })
+    await run({ call, supabase, fetched, fetchedUrls, cronWarnings, limiterHits, directoryReads: () => directoryReads, runIngest: router.runIngest, readCampusBord: router.readCampusBord })
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }
@@ -429,25 +450,195 @@ test('POST ?dryRun=1 with CAMPUS_EVENTS_DOWNTOWN on reads the park once, answers
   })
 })
 
-test('with CAMPUS_EVENTS_CAMPUS_BORD on, the run in its hours reads Campus Bord once, and the run six hours later not at all', async (t) => {
+// ── Campus Bord's one read a day, behind CAMPUS_EVENTS_CAMPUS_BORD ──────────
+
+const BORD_TIMER = "[campus-events] Campus Bord's daily read"
+const BORD_PAGE = 'https://campusbord.com/api/event/get/0/100/0'
+const TOO_EARLY = "Campus Bord approves the day's events by 11:00, so its read opens at 11:15 in Indianapolis."
+const READ_TODAY = 'Campus Bord was already read today. It is read once a day.'
+const SWITCHED_OFF = 'Campus Bord is switched off on the server (CAMPUS_EVENTS_CAMPUS_BORD).'
+const refused = (message) => ({ status: 409, body: { error: { message, status: 409 } } })
+const bordFetches = (fetchedUrls) => fetchedUrls.filter((url) => new URL(url).hostname === 'campusbord.com')
+const selectsOf = (supabase) => supabase.queriesOf('campus_events').filter((q) => operation(q.chain) === 'select')
+// The database before any read of Campus Bord, or after one at `iso`.
+const bordRowsSeen = (iso) => campusEventsTable({ select: () => ({ data: iso ? [{ last_seen_at: iso }] : [], error: null }) })
+
+test('with CAMPUS_EVENTS_CAMPUS_BORD on, the cron route and the 6-hourly runs never read Campus Bord, at any hour', async (t) => {
+  t.mock.method(console, 'log', () => {})
+  // 11:15 and 13:41 in Indianapolis.
+  for (const iso of ['2026-12-04T16:15:00.000Z', '2026-12-04T18:41:00.000Z']) {
+    await withApp({ campusBordEnabled: true, now: new Date(iso) }, async ({ call, fetchedUrls, runIngest }) => {
+      const res = await call(`${PATH}?dryRun=1`)
+      assert.equal(res.status, 200)
+      assert.ok(res.body.sources.every((s) => s.key !== 'campus_bord'))
+      assert.equal((await runIngest({ source: TIMER })).status, 200)
+      assert.deepEqual(bordFetches(fetchedUrls), [], iso)
+    })
+  }
+})
+
+test("Campus Bord's read: not before 11:15 in Indianapolis, though a timer a moment early is on time; a failed read may be tried again; then once a day", async (t) => {
   const lines = []
   t.mock.method(console, 'log', (line) => lines.push(line))
-  await withApp({ campusBordEnabled: true, now: new Date('2026-12-04T18:41:00.000Z') }, async ({ call, fetchedUrls }) => {
-    const res = await call(`${PATH}?dryRun=1`)
-    assert.equal(res.status, 200)
-    assert.equal(res.body.sources.at(-1).key, 'campus_bord')
-    assert.deepEqual(fetchedUrls.filter((url) => new URL(url).hostname === 'campusbord.com'), ['https://campusbord.com/api/event/get/0/100/0'])
-    const rows = res.body.rows.filter((row) => row.source_key === 'campus_bord')
-    assert.equal(rows.length, 5)
-    assert.ok(rows.every((row) => row.source_url.startsWith('https://campusbord.com/event/')))
-  })
-  assert.match(lines.at(-1), / campus_bord=5, \d+ rows in \d+ ms$/)
+  // 10:14 in Indianapolis; the test moves this clock.
+  const now = new Date('2026-12-04T15:14:00.000Z')
+  let down = true
+  const answers = {
+    'campusbord.com': () =>
+      down ? new Response('Bad Gateway', { status: 502 }) : new Response(BODIES['campusbord.com'], { status: 200, headers: { 'content-type': 'application/json' } }),
+  }
+  await withApp({ campusBordEnabled: true, now, answers, table: bordRowsSeen(null) }, async ({ supabase, fetchedUrls, readCampusBord }) => {
+    assert.deepEqual(await readCampusBord(), refused(TOO_EARLY))
+    assert.deepEqual(fetchedUrls, [], 'nothing is fetched before the read time')
 
-  await withApp({ campusBordEnabled: true, now: new Date('2026-12-05T00:41:00.000Z') }, async ({ call, fetchedUrls }) => {
-    const res = await call(`${PATH}?dryRun=1`)
-    assert.equal(res.status, 200)
-    assert.ok(res.body.sources.every((s) => s.key !== 'campus_bord'))
-    assert.deepEqual(fetchedUrls.filter((url) => new URL(url).hostname === 'campusbord.com'), [])
+    // The timer's 11:15 slot, fired 10 ms early, while Campus Bord is down.
+    now.setTime(Date.parse('2026-12-04T16:14:59.990Z'))
+    const failed = await readCampusBord({ source: BORD_TIMER, at: Date.parse('2026-12-04T16:15:00.000Z') })
+    assert.equal(failed.status, 200)
+    assert.equal(failed.body.sources.find((s) => s.key === 'campus_bord').ok, false)
+    assert.match(lines.at(-1), / campus_bord=failed \(/)
+
+    // A failed read does not count: an admin tries again at noon.
+    down = false
+    now.setTime(Date.parse('2026-12-04T17:00:00.000Z'))
+    const before = bordFetches(fetchedUrls).length
+    const read = await readCampusBord()
+    assert.equal(read.status, 200)
+    assert.equal(read.body.sources.find((s) => s.key === 'campus_bord').rows, 5)
+    assert.deepEqual(bordFetches(fetchedUrls).slice(before), [BORD_PAGE])
+    assert.match(lines.at(-1), / campus_bord=5, \d+ rows, \d+ upserted in \d+ ms$/)
+
+    // Then no more that day, up to 23:59 in Indianapolis, already the 5th in
+    // UTC, and the process's own record answers without the database.
+    const selects = selectsOf(supabase).length
+    for (const iso of ['2026-12-04T17:00:01.000Z', '2026-12-05T04:59:00.000Z']) {
+      now.setTime(Date.parse(iso))
+      assert.deepEqual(await readCampusBord(), refused(READ_TODAY), iso)
+    }
+    assert.equal(selectsOf(supabase).length, selects)
+    assert.equal(bordFetches(fetchedUrls).length, before + 1)
+
+    // The next day, from 11:15.
+    now.setTime(Date.parse('2026-12-05T16:15:00.000Z'))
+    assert.equal((await readCampusBord()).status, 200)
+    assert.equal(bordFetches(fetchedUrls).length, before + 2)
+  })
+})
+
+test("after a restart, the newest row a read of Campus Bord wrote says whether the day's read is done", async (t) => {
+  t.mock.method(console, 'log', () => {})
+  // 23:00 in Indianapolis, already the 5th in UTC: a read at 11:15 that day holds it.
+  const lateEvening = () => new Date('2026-12-05T04:00:00.000Z')
+  await withApp({ campusBordEnabled: true, now: lateEvening(), table: bordRowsSeen('2026-12-04T16:15:00.123+00:00') }, async ({ supabase, fetchedUrls, readCampusBord }) => {
+    assert.deepEqual(await readCampusBord(), refused(READ_TODAY))
+    assert.deepEqual(fetchedUrls, [])
+    const [query] = selectsOf(supabase)
+    assert.ok(hasCall(query.chain, 'select', 'last_seen_at'))
+    assert.ok(hasCall(query.chain, 'eq', 'source_key', 'campus_bord'))
+    assert.ok(hasCall(query.chain, 'order', 'last_seen_at', { ascending: false }))
+    assert.ok(hasCall(query.chain, 'limit', 1))
+  })
+  // A read the day before leaves the day open.
+  await withApp({ campusBordEnabled: true, now: lateEvening(), table: bordRowsSeen('2026-12-03T16:15:00+00:00') }, async ({ fetchedUrls, readCampusBord }) => {
+    assert.equal((await readCampusBord()).status, 200)
+    assert.deepEqual(bordFetches(fetchedUrls), [BORD_PAGE])
+  })
+  // A check that fails reads nothing and is the caller's to answer.
+  const down = campusEventsTable({ select: () => ({ data: null, error: { message: 'Gateway Timeout' }, status: 504 }) })
+  await withApp({ campusBordEnabled: true, now: lateEvening(), table: down }, async ({ fetchedUrls, readCampusBord }) => {
+    await assert.rejects(readCampusBord(), { message: 'Gateway Timeout' })
+    assert.deepEqual(fetchedUrls, [])
+  })
+})
+
+test('two reads at once: one reads Campus Bord, the other is told it is being read', async (t) => {
+  t.mock.method(console, 'log', () => {})
+  let release
+  let reached
+  const firstFetch = new Promise((resolve) => {
+    reached = resolve
+  })
+  const gate = async (hostname) => {
+    if (hostname !== 'campusbord.com') return
+    reached()
+    await new Promise((resolve) => {
+      release = resolve
+    })
+  }
+  await withApp({ campusBordEnabled: true, now: new Date('2026-12-04T16:30:00.000Z'), gate, table: bordRowsSeen(null) }, async ({ fetchedUrls, readCampusBord }) => {
+    const first = readCampusBord()
+    await firstFetch
+    assert.deepEqual(await readCampusBord({ source: BORD_TIMER }), refused('Campus Bord is being read right now.'))
+    release()
+    assert.equal((await first).status, 200)
+    assert.deepEqual(bordFetches(fetchedUrls), [BORD_PAGE])
+  })
+})
+
+test("the admin's Campus Bord routes: admins only, the card's status, and Read now, which reads once and says why it will not again", async (t) => {
+  t.mock.method(console, 'log', () => {})
+  const STATUS = '/api/admin/campus-bord'
+  const READ = '/api/admin/campus-bord/read'
+  for (const [user, status] of [[null, 401], [{ id: 'student-1', is_admin: false }, 403]]) {
+    await withApp({ campusBordEnabled: true, user, table: bordRowsSeen(null) }, async ({ call, fetchedUrls }) => {
+      assert.equal((await call(STATUS, { method: 'GET', headers: {} })).status, status)
+      assert.equal((await call(READ, { headers: {} })).status, status)
+      assert.deepEqual(fetchedUrls, [])
+    })
+  }
+
+  // 10:00 in Indianapolis, with the in-process timer on.
+  const now = new Date('2026-12-04T15:00:00.000Z')
+  await withApp({ campusBordEnabled: true, campusBordTimer: true, now, table: bordRowsSeen(null) }, async ({ call, limiterHits }) => {
+    const early = await call(STATUS, { method: 'GET', headers: {} })
+    assert.deepEqual(early, {
+      status: 200,
+      body: {
+        campusBord: {
+          enabled: true, scheduled: true, readAt: '11:15', nextReadAt: '2026-12-04T16:15:00.000Z',
+          readTodayAt: null, lastRead: null, canRead: false, blocked: TOO_EARLY,
+        },
+      },
+    })
+    assert.deepEqual(await call(READ, { headers: {} }), refused(TOO_EARLY))
+
+    // 11:30: Read now reads, and the answer is the card's next status.
+    now.setTime(Date.parse('2026-12-04T16:30:00.000Z'))
+    const read = await call(READ, { headers: {} })
+    assert.deepEqual(read, {
+      status: 200,
+      body: {
+        campusBord: {
+          enabled: true, scheduled: true, readAt: '11:15', nextReadAt: '2026-12-05T16:15:00.000Z',
+          readTodayAt: '2026-12-04T16:30:00.000Z',
+          lastRead: { at: '2026-12-04T16:30:00.000Z', ok: true, listings: 7, merged: 0, rows: 5, error: null },
+          canRead: false, blocked: READ_TODAY,
+        },
+      },
+    })
+    assert.deepEqual(await call(READ, { headers: {} }), refused(READ_TODAY))
+    assert.deepEqual(limiterHits, [`POST ${READ}`, `POST ${READ}`, `POST ${READ}`])
+  })
+
+  // Switched off: the card says so, Read now is refused, and the table is never read.
+  await withApp({ campusBordTimer: true, now: new Date('2026-12-04T16:30:00.000Z') }, async ({ call, fetchedUrls }) => {
+    const off = await call(STATUS, { method: 'GET', headers: {} })
+    assert.deepEqual(off.body.campusBord, {
+      enabled: false, scheduled: false, readAt: '11:15', nextReadAt: null,
+      readTodayAt: null, lastRead: null, canRead: false, blocked: SWITCHED_OFF,
+    })
+    assert.deepEqual(await call(READ, { headers: {} }), refused(SWITCHED_OFF))
+    assert.deepEqual(fetchedUrls, [])
+  })
+
+  // A check the database fails answers 500 with the card's message, never a read.
+  const down = campusEventsTable({ select: () => ({ data: null, error: { code: 'XX000', message: 'boom' } }) })
+  t.mock.method(console, 'error', () => {})
+  await withApp({ campusBordEnabled: true, now: new Date('2026-12-04T16:30:00.000Z'), table: down }, async ({ call, fetchedUrls }) => {
+    const failed = { status: 500, body: { error: { message: "Could not check Campus Bord's read. Please try again.", status: 500 } } }
+    assert.deepEqual(await call(STATUS, { method: 'GET', headers: {} }), failed)
+    assert.deepEqual(await call(READ, { headers: {} }), failed)
+    assert.deepEqual(fetchedUrls, [])
   })
 })
 
