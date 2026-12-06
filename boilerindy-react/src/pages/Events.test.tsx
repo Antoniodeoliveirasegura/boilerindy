@@ -141,7 +141,7 @@ describe('the relative time on the details card', () => {
   // "In Tomorrow" under a "Today" date line and tomorrow's read "In 2 days".
   it('counts calendar days, matching the date line above it', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 9, 14, 8, 30)) // Wednesday 8:30 AM, local time
+    vi.setSystemTime(new Date('2026-10-14T08:30:00-04:00')) // Wednesday 8:30 AM in Indianapolis
     calendar = {
       items: [
         event('ev-today', 'Trivia night', 3 * HOUR),
@@ -155,6 +155,8 @@ describe('the relative time on the details card', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Trivia night/ }))
     expect(within(detailCard('Trivia night')).getByText('Today')).toBeInTheDocument()
     expect(within(detailCard('Trivia night')).getByText('In 3 hours')).toBeInTheDocument()
+    // On the campus clock in any zone: CI's UTC read 3:30 PM.
+    expect(within(detailCard('Trivia night')).getByText('11:30 AM')).toBeInTheDocument()
     expect(within(detailCard('Trivia night')).queryByText(/In Tomorrow/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /Coffee chat/ }))
@@ -372,22 +374,18 @@ describe('shared campus events', () => {
 
   it('keeps an exhibit open since an earlier day listed under Today until it closes, and drops what has ended', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 9, 14, 15, 0)) // Wednesday 3:00 PM, local time
-    const closes = new Date(2026, 9, 31, 17, 0)
+    vi.setSystemTime(new Date('2026-10-14T15:00:00-04:00')) // Wednesday 3:00 PM in Indianapolis
     calendar = {
       items: [
-        shared('herron', 'Herron gallery exhibit', 0, { startTime: new Date(2026, 9, 1, 10, 0).toISOString(), endTime: closes.toISOString() }),
-        shared('lunch', 'Lunch and learn', 0, {
-          startTime: new Date(2026, 9, 14, 11, 0).toISOString(),
-          endTime: new Date(2026, 9, 14, 13, 0).toISOString(),
-        }),
+        shared('herron', 'Herron gallery exhibit', 0, { startTime: '2026-10-01T14:00:00.000Z', endTime: '2026-10-31T21:00:00.000Z' }),
+        shared('lunch', 'Lunch and learn', 0, { startTime: '2026-10-14T15:00:00.000Z', endTime: '2026-10-14T17:00:00.000Z' }),
         event('ev-tonight', 'Trivia night', 4 * HOUR),
       ],
     }
     renderPage()
 
     const exhibit = await screen.findByRole('button', { name: /Herron gallery exhibit/ })
-    const until = closes.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+    const until = 'Sat, Oct 31'
     expect(within(exhibit).getByText(`Until ${until}`)).toBeInTheDocument()
     const today = screen.getByText('Today', { selector: '.eyebrow' }).parentElement as HTMLElement
     expect(within(today).getAllByRole('button').map((row) => row.textContent)).toEqual([

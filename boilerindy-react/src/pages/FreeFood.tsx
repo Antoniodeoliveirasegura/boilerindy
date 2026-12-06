@@ -9,13 +9,18 @@ import { eventLinkParam, linkedEventId, shareUrl } from '../lib/shareLinks'
 import { PAGE_PREVIEWS } from '../lib/pagePreviews'
 import {
   activeSourceFilter,
+  dateBlock,
+  dayHeading,
   eventSourceCounts,
   followedEventCount,
   hasEnded,
   listedTime,
+  listedToday,
   listingLink,
   matchesSourceFilter,
   runsFromEarlierDay,
+  startClock,
+  startDate,
   untilLabel,
   type CampusEventFields,
   type SourceFilter,
@@ -47,26 +52,10 @@ type CalendarItem = CampusEventFields & {
   [key: string]: unknown
 }
 
-function formatDate(dateString: string) {
-  const date = new Date(dateString)
-  const now = new Date()
-  const tomorrow = new Date(now)
-  tomorrow.setDate(tomorrow.getDate() + 1)
-  if (date.toDateString() === now.toDateString()) return 'Today'
-  if (date.toDateString() === tomorrow.toDateString()) return 'Tomorrow'
-  return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
-}
-
-function formatTime(dateString: string) {
-  const date = new Date(dateString)
-  if (date.getHours() === 0 && date.getMinutes() === 0) return 'All day'
-  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-}
-
 // The clock line of a row: its start time, or until when it runs for a row
 // still on from an earlier day (lib/campusEvents).
 function timeLine(item: CalendarItem) {
-  if (!runsFromEarlierDay(item)) return formatTime(item.startTime)
+  if (!runsFromEarlierDay(item)) return startClock(item)
   const until = untilLabel(item)
   return until.charAt(0).toUpperCase() + until.slice(1)
 }
@@ -79,21 +68,11 @@ function sourcesLine(items: CalendarItem[], signedIn: boolean, hasNoSources: boo
   return hasNoSources ? 'on campus calendars' : 'on your calendar and campus calendars'
 }
 
-function isToday(dateString: string) {
-  return new Date(dateString).toDateString() === new Date().toDateString()
-}
-
-// The departures-row date block: short weekday over the day of the month.
-function dateBlock(dateString: string) {
-  const date = new Date(dateString)
-  return { day: date.toLocaleDateString(undefined, { weekday: 'short' }), date: date.getDate() }
-}
-
 // The share sheet's line for one event: what and when. A message stays in a
 // chat for days, so the day is spelled out where the row says "Today".
 function eventShareText(item: CalendarItem) {
-  const day = new Date(item.startTime).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
-  const time = formatTime(item.startTime)
+  const day = startDate(item)
+  const time = startClock(item)
   const when = runsFromEarlierDay(item) ? untilLabel(item) : time === 'All day' ? day : `${day}, ${time}`
   return `Free food at ${item.title || 'a campus event'}, ${when}, on BoilerIndy`
 }
@@ -142,7 +121,7 @@ export default function FreeFood() {
   const grouped = useMemo(() => {
     const groups: Record<string, CalendarItem[]> = {}
     for (const item of freeFoodItems) {
-      const key = formatDate(listedTime(item))
+      const key = dayHeading(item)
       if (!groups[key]) groups[key] = []
       groups[key].push(item)
     }
@@ -314,13 +293,12 @@ export default function FreeFood() {
               </div>
               <ol className="dep">
                 {dateItems.map((item) => {
-                  const listedAt = listedTime(item)
-                  const block = dateBlock(listedAt)
+                  const block = dateBlock(item)
                   const listing = listingLink(item)
                   const eventParam = item.shared ? eventLinkParam(item.id) : null
                   const linked = item.id === linkedId
                   return (
-                    <li key={item.id} className={isToday(listedAt) ? 'urgent' : undefined}>
+                    <li key={item.id} className={listedToday(item) ? 'urgent' : undefined}>
                       {/* No end column: the Free food badge leads the meta
                           line, as on Events, so the title keeps the width.
                           The row a shared link opened on is tinted, with
