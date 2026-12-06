@@ -963,3 +963,71 @@ test('free food: a downtown row is listed as Downtown with CAMPUS_EVENTS_DOWNTOW
     assert.deepEqual(supabase.queries.map((query) => query.table), ['campus_events'])
   })
 })
+
+// ── GET /api/campus-events (boilerindy-app #202) ────────────────────────────
+// The native app's Events for a guest: every shared campus event, free food or
+// not, on the same small app and by the same rules as the free-food read.
+
+const EVENTS_PATH = '/api/campus-events'
+
+test('every campus event: anyone gets every upcoming row, free food or not, both categories, cacheable and cookie-free', async () => {
+  const rows = [
+    campusRow({ title: 'Career fair', free_food: false }),
+    campusRow({ title: 'Boiler Fuel Up', starts_at: inHours(2), ends_at: inHours(4) }),
+    campusRow({ title: 'Last day to drop', category: 'deadline', all_day: true, starts_at: inHours(50), ends_at: null, free_food: false }),
+    campusRow({ title: 'Talk that ended', free_food: false, starts_at: inHours(-3), ends_at: inHours(-1) }),
+    campusRow({ title: 'Talk nobody has listed for two days', free_food: false, last_seen_at: inHours(-48) }),
+    campusRow({ title: 'Game at Mackey', free_food: false, venue_kind: 'west_lafayette' }),
+    campusRow({ title: 'Officers meeting', free_food: false, open_to_all: false }),
+    campusRow({ title: 'Museum night', free_food: false, source_key: 'wrsp_events', venue_kind: 'downtown' }),
+  ]
+  await withPublicApp({ rows }, async ({ get, supabase, limiterHits }) => {
+    const res = await get(EVENTS_PATH, { cookie: 'pih.sid=s%3AabcDEF123.signature-part' })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.ok, true)
+    // Downtown rows stay out while CAMPUS_EVENTS_DOWNTOWN is off, as on the signed-in read.
+    assert.deepEqual(titlesOf(res.body), ['Boiler Fuel Up', 'Career fair', 'Last day to drop'])
+    assert.deepEqual(res.body.items.map((item) => [item.category, item.freeFood, item.shared]), [
+      ['campus_event', true, true],
+      ['campus_event', false, true],
+      ['deadline', false, true],
+    ])
+    assert.ok(res.body.items.every((item) => !('followed' in item)))
+    assert.equal(res.headers.get('cache-control'), PUBLIC_CACHE)
+    assert.equal(res.headers.get('set-cookie'), null)
+    assert.deepEqual(limiterHits, [`public-read-ip GET ${EVENTS_PATH}`, `public-read GET ${EVENTS_PATH}`])
+    const [read] = supabase.queriesOf('campus_events')
+    assert.ok(!hasCall(read.chain, 'eq', 'free_food', true))
+    assert.deepEqual(supabase.queries.map((query) => query.table), ['campus_events'])
+  })
+})
+
+test('every campus event: its cached copy is its own, so the free-food read never answers a row without free food', async () => {
+  const rows = [campusRow({ title: 'Career fair', free_food: false }), campusRow({ title: 'Pizza social' })]
+  await withPublicApp({ rows }, async ({ get, supabase }) => {
+    assert.deepEqual(titlesOf((await get(EVENTS_PATH)).body), ['Career fair', 'Pizza social'])
+    assert.deepEqual(titlesOf((await get(FREE_FOOD_PATH)).body), ['Pizza social'])
+    assert.deepEqual(titlesOf((await get(EVENTS_PATH)).body), ['Career fair', 'Pizza social'])
+    assert.equal(supabase.queriesOf('campus_events').length, 2)
+  })
+})
+
+test('every campus event: with CAMPUS_EVENTS_FEED off none and nothing read; a failed read is an error never cached', async (t) => {
+  await withPublicApp({ rows: [campusRow()], sharedEventsFeed: false }, async ({ get, supabase }) => {
+    const res = await get(EVENTS_PATH)
+    assert.deepEqual([res.status, res.body], [200, { ok: true, items: [] }])
+    assert.equal(supabase.queries.length, 0)
+  })
+
+  t.mock.method(console, 'error', () => {})
+  let failure = { code: '57014', message: 'canceling statement due to statement timeout' }
+  const table = () => (failure ? { data: null, error: failure } : { data: [campusRow({ title: 'Career fair', free_food: false })], error: null })
+  await withPublicApp({ table }, async ({ get }) => {
+    const failed = await get(EVENTS_PATH)
+    assert.equal(failed.status, 500)
+    assert.deepEqual(failed.body, { error: { message: 'Could not load campus events. Please try again.', status: 500 } })
+    assert.equal(failed.headers.get('cache-control'), 'no-store')
+    failure = null
+    assert.deepEqual(titlesOf((await get(EVENTS_PATH)).body), ['Career fair'])
+  })
+})
