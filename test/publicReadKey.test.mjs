@@ -69,6 +69,8 @@ const PUBLIC_READS = [
   '/api/campus-alert',
   // The signed-out Free Food page's read (issue #366).
   '/api/campus-events/free-food',
+  // Every campus event, for the native app's guests (boilerindy-app #202).
+  '/api/campus-events',
   // The demo calendars for the App Review account (issue #521).
   '/api/demo/calendars/:file',
 ]
@@ -139,6 +141,7 @@ test('every public read answers with the cache header the edge needs', () => {
     handleDining: "'public, max-age=120, s-maxage=300'",
     handleDiningToday: "'public, max-age=120, s-maxage=300'",
     handlePublicFreeFood: "'public, max-age=60, s-maxage=300, stale-while-revalidate=600'",
+    handlePublicCampusEvents: "'public, max-age=60, s-maxage=300, stale-while-revalidate=600'",
     handleDemoCalendar: "'public, max-age=300, s-maxage=3600'",
   }
   for (const [handler, header] of Object.entries(expected)) {
@@ -160,11 +163,14 @@ test('a dining outage answer and a forced refresh are never stored', () => {
 
 // Issue #366: an empty list stored at the edge after a failed read would tell
 // every signed-out visitor there is no free food.
-test('a failed free-food read is never stored', () => {
-  const body = handlerSource('handlePublicFreeFood')
-  assert.ok(body, 'handlePublicFreeFood not found')
-  const catchAt = body.indexOf('} catch (error) {')
-  assert.ok(catchAt > 0, 'handlePublicFreeFood has no catch')
-  assert.ok(body.slice(0, catchAt).includes("res.set('Cache-Control', 'public,"), 'the public header is not set on the answer')
-  assert.ok(body.slice(catchAt).includes("res.set('Cache-Control', 'no-store')"), 'the failure answer is not marked no-store')
+// The same for every campus event (boilerindy-app #202).
+test('a failed free-food or campus events read is never stored', () => {
+  for (const name of ['handlePublicFreeFood', 'handlePublicCampusEvents']) {
+    const body = handlerSource(name)
+    assert.ok(body, `${name} not found`)
+    const catchAt = body.indexOf('} catch (error) {')
+    assert.ok(catchAt > 0, `${name} has no catch`)
+    assert.ok(body.slice(0, catchAt).includes("res.set('Cache-Control', 'public,"), `${name} does not set the public header on the answer`)
+    assert.ok(body.slice(catchAt).includes("res.set('Cache-Control', 'no-store')"), `${name} does not mark the failure answer no-store`)
+  }
 })

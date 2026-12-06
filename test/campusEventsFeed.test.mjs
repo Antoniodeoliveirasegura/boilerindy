@@ -19,6 +19,7 @@ import {
   listSharedCalendarItems,
   planPublicFreeFoodItems,
   planSharedCalendarItems,
+  readPublicCampusEventRows,
   readPublicFreeFoodRows,
   sharedCalendarCategory,
   sharedCategoriesFor,
@@ -493,4 +494,26 @@ test('the signed-out read throws a failure instead of answering none', async () 
     const failing = fakeSupabase({ campus_events: () => ({ data: null, error }) })
     await assert.rejects(readPublicFreeFoodRows(failing, { now: NOW }), (thrown) => thrown === error)
   }
+})
+
+// boilerindy-app #202: the native app's Events for a guest reads every row the
+// signed-in read may list, free food or not, and fails as the free-food read does.
+test('the signed-out read of every campus event asks campus_events alone, by the signed-in read\'s rules, and throws a failure', async () => {
+  const answered = [campusRow({ title: 'Career fair', free_food: false }), campusRow({ title: 'Pizza social', free_food: true })]
+  const supabase = fakeSupabase({ campus_events: () => ({ data: answered, error: null }) })
+  assert.deepEqual(await readPublicCampusEventRows(supabase, { now: NOW }), answered)
+  assert.deepEqual(supabase.queries.map((query) => query.table), ['campus_events'])
+  assert.deepEqual(supabase.queries[0].chain, [
+    { method: 'select', args: [COLUMNS_WITH_ORGANIZATION] },
+    { method: 'gte', args: ['last_seen_at', at(-STALE_AFTER_MS)] },
+    { method: 'or', args: [`ends_at.gte.${NOW.toISOString()},starts_at.gte.${at(-DAY)}`] },
+    { method: 'not', args: ['venue_kind', 'in', '(elsewhere,west_lafayette)'] },
+    { method: 'not', args: ['open_to_all', 'is', false] },
+    { method: 'order', args: ['starts_at', { ascending: true }] },
+    { method: 'order', args: ['id', { ascending: true }] },
+    { method: 'range', args: [0, 999] },
+  ])
+
+  const error = { code: '57014', message: 'canceling statement due to statement timeout' }
+  await assert.rejects(readPublicCampusEventRows(fakeSupabase({ campus_events: () => ({ data: null, error }) }), { now: NOW }), (thrown) => thrown === error)
 })
