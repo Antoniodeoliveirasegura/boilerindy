@@ -10,7 +10,16 @@ import {
   type ApiRequestError,
   type SignInResponse,
 } from '../lib/authApi'
-import { sendPasswordResetEmail, signInWithEmail, signInWithGoogle, supabase } from '../lib/supabase'
+import {
+  isPasskeyCancel,
+  passkeyErrorMessage,
+  passkeysEnabled,
+  sendPasswordResetEmail,
+  signInWithEmail,
+  signInWithGoogle,
+  signInWithPasskey,
+  supabase,
+} from '../lib/supabase'
 import { SERVER_WAKE_DETAIL, SERVER_WAKE_LEAD, useServerWarmup } from '../lib/serverWarmup'
 import BrandMark from '../components/BrandMark'
 import Icon from '../components/Icons'
@@ -77,6 +86,7 @@ export default function Login() {
   const [rememberMe, setRememberMe] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [oauthSubmitting, setOauthSubmitting] = useState(false)
+  const [passkeySubmitting, setPasskeySubmitting] = useState(false)
   // Seed banners from the redirect URL once at mount. These arrive via a CAS
   // redirect, so reading them in the initializer (instead of a setState-in-effect)
   // is both correct and avoids the cascading-render lint warning.
@@ -180,6 +190,38 @@ export default function Login() {
       sessionStorage.removeItem('postAuthNext')
       setBanner(error instanceof Error ? error.message : 'Google sign-in failed. Please try again.')
       setOauthSubmitting(false)
+    }
+  }
+
+  // A passkey the browser offers (issue #446): no email is typed. Supabase
+  // checks it and hands this browser a session, which supabase-sync turns
+  // into the backend session the same way Google's does. A passkey counts as
+  // both steps, so no code follows (PASSKEY_SIGN_IN on the API).
+  async function handlePasskeySignIn() {
+    clearErrors()
+    setPasskeySubmitting(true)
+    try {
+      // Set first: Supabase's SIGNED_IN listener can sign the context in
+      // before signInWithPasskey resolves, and this flow picks the destination.
+      finishing.current = true
+      await signInWithPasskey()
+      const signedIn = await establishSession()
+      if (!signedIn) {
+        // The API refused the passkey's session (PASSKEY_SIGN_IN off, or the
+        // server is down): drop it so it cannot sign this browser in later.
+        finishing.current = false
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
+        setBanner('Could not finish signing in with your passkey. Sign in with your email or Google.')
+        return
+      }
+      navigate(resolvePostLoginPath(search, signedIn.onboarding, signedIn.user), { replace: true })
+    } catch (error) {
+      finishing.current = false
+      if (!isPasskeyCancel(error)) {
+        setBanner(passkeyErrorMessage(error, 'Could not sign in with a passkey. Try again or sign in another way.'))
+      }
+    } finally {
+      setPasskeySubmitting(false)
     }
   }
 
@@ -616,12 +658,25 @@ export default function Login() {
                   <button
                     type="button"
                     onClick={handleGoogleSignIn}
-                    disabled={oauthSubmitting || submitting}
+                    disabled={oauthSubmitting || passkeySubmitting || submitting}
                     className="btn btn-secondary min-h-11 w-full"
                   >
                     <Icon name="google" size={18} />
                     {oauthSubmitting ? 'Redirecting to Google…' : 'Continue with Google'}
                   </button>
+                  {/* Sign-in only: a passkey is added in Settings to an account
+                      that already exists. */}
+                  {!isSignup && passkeysEnabled() ? (
+                    <button
+                      type="button"
+                      onClick={handlePasskeySignIn}
+                      disabled={passkeySubmitting || oauthSubmitting || submitting}
+                      className="btn btn-secondary mt-2.5 min-h-11 w-full"
+                    >
+                      <Icon name="lock" size={18} />
+                      {passkeySubmitting ? 'Waiting for your passkey…' : 'Sign in with a passkey'}
+                    </button>
+                  ) : null}
                   {/* Both tabs and both ways in (Google above, the email form
                       below) create or use an account, so the agreement sits
                       next to the first action (issue #526). */}

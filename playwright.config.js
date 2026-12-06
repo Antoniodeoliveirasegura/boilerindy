@@ -50,6 +50,10 @@ export default defineConfig({
           PORT +
           ' --strictPort',
         url: baseURL,
+        // Passkeys are off in a production build until the owner turns them on
+        // (docs/passkeys.md); the suite builds with them on so e2e/passkeys.spec.js
+        // can sign in with one.
+        env: { VITE_PASSKEYS: 'on' },
         reuseExistingServer: !process.env.CI,
         timeout: 180_000,
       },

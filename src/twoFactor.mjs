@@ -211,6 +211,10 @@ export function parseCookies(header) {
 // Sign-in methods where the identity provider (Google) or the inbox itself
 // already proved more than a password. Supabase records them in the `amr` claim.
 const NON_PASSWORD_METHODS = new Set(['oauth', 'otp', 'magiclink', 'recovery', 'invite', 'email/signup', 'sso/saml'])
+// A passkey sign-in (issue #446) is the device plus Face ID, a fingerprint or a
+// PIN, so it counts as both steps. Supabase Auth writes this method for it
+// (models.PasskeyLogin); it counts only while PASSKEY_SIGN_IN is on.
+const PASSKEY_METHOD = 'passkey'
 
 /** Read the `amr` methods from a JWT already validated by supabase.auth.getUser. */
 export function tokenAuthMethods(accessToken) {
@@ -258,7 +262,12 @@ export function tokenRecoveryAt(accessToken) {
   return tokenMethodAt(accessToken, 'recovery')
 }
 
-/** True unless the token shows a non-password sign-in. Unknown tokens need a code. */
-export function tokenNeedsSignInCode(accessToken) {
-  return !tokenAuthMethods(accessToken).some((method) => NON_PASSWORD_METHODS.has(method))
+/**
+ * True unless the token shows a non-password sign-in (a passkey one only when
+ * `passkeys` is on). Unknown tokens need a code.
+ */
+export function tokenNeedsSignInCode(accessToken, { passkeys = false } = {}) {
+  return !tokenAuthMethods(accessToken).some(
+    (method) => NON_PASSWORD_METHODS.has(method) || (passkeys && method === PASSKEY_METHOD),
+  )
 }

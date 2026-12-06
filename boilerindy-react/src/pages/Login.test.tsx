@@ -15,11 +15,18 @@ const auth = vi.hoisted(() => ({
 }))
 vi.mock('../context/AuthContext', () => ({ useAuth: () => auth }))
 vi.mock('../context/ThemeContext', () => ({ useTheme: () => ({ dark: false, toggleTheme: () => {} }) }))
+// Passkeys (issue #446): off, as in a build without VITE_PASSKEYS, unless a
+// test turns them on.
+const passkey = vi.hoisted(() => ({ enabled: false, signIn: vi.fn(async () => ({})), signOut: vi.fn(async () => ({})) }))
 vi.mock('../lib/supabase', () => ({
   sendPasswordResetEmail: vi.fn(),
   signInWithEmail: vi.fn(async () => ({})),
   signInWithGoogle: vi.fn(),
-  supabase: { auth: { signOut: vi.fn(async () => ({})), getSession: vi.fn(async () => ({ data: { session: null } })) } },
+  passkeysEnabled: () => passkey.enabled,
+  signInWithPasskey: passkey.signIn,
+  isPasskeyCancel: (error: unknown) => (error as { cause?: { name?: string } })?.cause?.name === 'NotAllowedError',
+  passkeyErrorMessage: (_error: unknown, fallback: string) => fallback,
+  supabase: { auth: { signOut: passkey.signOut, getSession: vi.fn(async () => ({ data: { session: null } })) } },
 }))
 
 function jsonResponse(status: number, body: unknown) {
@@ -115,7 +122,58 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   resetServerWarmupForTests()
-  Object.assign(auth, { user: null, loading: false, hasStoredSession: false })
+  Object.assign(auth, { user: null, loading: false, hasStoredSession: false, establishSession: () => Promise.resolve(null) })
+  passkey.enabled = false
+  passkey.signIn.mockReset()
+  passkey.signOut.mockClear()
+})
+
+describe('Login: passkeys', () => {
+  const passkeyButton = () => screen.queryByRole('button', { name: 'Sign in with a passkey' })
+
+  test('without VITE_PASSKEYS there is no passkey button', () => {
+    renderLogin()
+    expect(passkeyButton()).toBeNull()
+  })
+
+  test('on, the sign-in tab offers it and Create account does not', () => {
+    passkey.enabled = true
+    renderLogin()
+    expect(passkeyButton()).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
+    expect(passkeyButton()).toBeNull()
+  })
+
+  test('a passkey sign-in makes the backend session and goes on, with no code step', async () => {
+    passkey.enabled = true
+    passkey.signIn.mockResolvedValue({})
+    const establishSession = vi.fn(async () => ({ user: { id: 'u1' }, onboarding: { linkedSourceCount: 1 } }))
+    Object.assign(auth, { establishSession })
+    renderLoginWithLanding()
+    fireEvent.click(passkeyButton()!)
+    await signedInPage()
+    expect(passkey.signIn).toHaveBeenCalledTimes(1)
+    expect(establishSession).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(fetch)).not.toHaveBeenCalledWith('/api/auth/sign-in', expect.anything())
+  })
+
+  test('closing the passkey prompt shows no error', async () => {
+    passkey.enabled = true
+    passkey.signIn.mockRejectedValue(Object.assign(new Error('cancelled'), { cause: { name: 'NotAllowedError' } }))
+    renderLogin()
+    fireEvent.click(passkeyButton()!)
+    await waitFor(() => expect(passkeyButton()).not.toBeDisabled())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  test('a passkey the API will not sign in is dropped and the page says so', async () => {
+    passkey.enabled = true
+    passkey.signIn.mockResolvedValue({})
+    renderLogin()
+    fireEvent.click(passkeyButton()!)
+    expect(await screen.findByText(/Could not finish signing in with your passkey/)).toBeInTheDocument()
+    expect(passkey.signOut).toHaveBeenCalledWith({ scope: 'local' })
+  })
 })
 
 // Issue #389. The page showed a bare "Loading…" until the server answered

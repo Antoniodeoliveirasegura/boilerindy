@@ -47,6 +47,7 @@ vi.mock('../lib/supabase', () => ({
 vi.mock('../lib/push', () => ({ reregisterThisDevice: mocks.reregisterThisDevice }))
 // The cards with their own data and tests.
 vi.mock('../components/settings/PushNotificationsCard', () => ({ default: () => null }))
+vi.mock('../components/settings/PasskeysCard', () => ({ default: () => null }))
 vi.mock('../components/settings/BlockedUsersCard', () => ({ default: () => null }))
 vi.mock('../components/PurdueEmailVerification', () => ({ default: () => null }))
 

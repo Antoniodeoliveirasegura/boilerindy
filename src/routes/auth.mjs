@@ -196,6 +196,9 @@ function renderMockPurdueLinkPage(nextPath, message = '', currentEmail = '', tok
  * @param {boolean}  [deps.loginTwoFactorSyncGate] supabase-sync refuses a password-only Supabase token
  *   unless this session already passed the code or the device is trusted. Off until every client
  *   (the native app signs in through supabase-sync) has a code screen.
+ * @param {boolean}  [deps.passkeySignIn]          a passkey Supabase token (amr `passkey`) counts as
+ *   both steps, so supabase-sync never asks it for an emailed code (issue #446). Off with the
+ *   website's passkey switch (docs/passkeys.md).
  * @param {string}   [deps.twoFactorSecret]        HMAC key for codes and trusted-device cookies
  * @param {Function} [deps.sendEmail]              ({ to, subject, html }) => { sent } or { sent: false, skipped: true }
  * @param {Function} [deps.isEmailConfigured]      () => whether Resend is set up; in production a
@@ -233,6 +236,7 @@ export function createAuthRouter({
   signInCodeMailWindow,
   loginTwoFactorEnabled = false,
   loginTwoFactorSyncGate = false,
+  passkeySignIn = false,
   twoFactorSecret,
   sendEmail,
   isEmailConfigured = () => true,
@@ -1293,14 +1297,14 @@ export function createAuthRouter({
       // A new account for an address ADMIN_EMAILS lists needs a sign-in that
       // proved the identity or the inbox (Google, Apple, a code or a link), not
       // a password alone, which anyone could set on a Supabase user they made.
-      if (!user && isAdminEmail(normalizedEmail) && tokenNeedsSignInCode(accessToken)) {
+      if (!user && isAdminEmail(normalizedEmail) && tokenNeedsSignInCode(accessToken, { passkeys: passkeySignIn })) {
         return res.status(403).json({ error: { message: RESERVED_EMAIL_MESSAGE, status: 403, code: 'email-reserved' } })
       }
 
       // Anyone holding the password can mint a password-only Supabase token
       // directly, so with the gate on such a token may only refresh the session
       // that already passed the emailed code, or sign in a trusted device.
-      if (loginTwoFactorEnabled && loginTwoFactorSyncGate && tokenNeedsSignInCode(accessToken)) {
+      if (loginTwoFactorEnabled && loginTwoFactorSyncGate && tokenNeedsSignInCode(accessToken, { passkeys: passkeySignIn })) {
         const resumesSession = Boolean(user) && req.session?.userId === user.id
         if (!user || !(resumesSession || hasDeviceTrust(req, user))) {
           return res.status(401).json({

@@ -39,7 +39,9 @@ database.`,
 you sign in with a sign-in provider such as Google - the avatar and provider that service
 returns. Authentication is handled by Supabase. We never see or store the password for that
 provider. When you create an account with a password, or sign in with it on a device you have not
-chosen to trust, we email you a one-time code that expires after 10 minutes.`,
+chosen to trust, we email you a one-time code that expires after 10 minutes. If you add a passkey,
+Supabase stores its public key and ID, a name for it and when it was added and last used. Your
+fingerprint, face and device PIN never leave your device.`,
   },
   {
     title: 'Linking your Purdue account',
@@ -276,7 +278,7 @@ export default function Privacy() {
             <div>
               <h1 className="page-title">Privacy policy</h1>
               <p className="page-sub">
-                Last updated November 30, 2026. The short version: your data stays in our own database, we
+                Last updated December 6, 2026. The short version: your data stays in our own database, we
                 use no advertising trackers, we never store your Purdue password, and you can opt out of
                 analytics or delete your account anytime.
               </p>
