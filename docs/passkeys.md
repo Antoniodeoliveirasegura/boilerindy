@@ -7,14 +7,15 @@ covers the website's passkey sign-in and the two switches it sits behind, the
 Supabase settings, how to turn it on and off, and the association file the
 iOS app needs with the Vercel setting it depends on.
 
-## Status: built, behind two switches (off)
+## Status: live since 2026-12-06, behind two switches
 
 Supabase Auth runs the WebAuthn ceremony and stores the passkeys. Checked on
 2026-12-06, it still calls them experimental: the guide says "Passkey support
 is experimental. The API may change without notice", the changelog's only
 entries are "Passkeys for Supabase Auth (Beta)" (2026-05-28) and the June
 developer update, and nothing through 2026-12-01 says they left beta. So the
-feature ships off, and students see nothing of it until both switches are on:
+feature sits behind two switches, and students see nothing of it while they
+are off. Both were turned on in production on 2026-12-06 (#446):
 
 | Switch | Where | What it does |
 |---|---|---|
@@ -73,8 +74,10 @@ change under a live feature. Then, in this order:
    - Relying Party Display Name: `BoilerIndy`;
    - Relying Party ID: `boilerindy.app` (no scheme or path; changing it
      later makes every existing passkey unusable);
-   - Relying Party Origins: `https://www.boilerindy.app`. Add the apex,
-     `https://boilerindy.app`, only if it ever serves pages itself.
+   - Relying Party Origins: `https://www.boilerindy.app,https://boilerindy.app`
+     (comma-separated). The website signs from www; the iOS app's passkey
+     sheet reports the apex as its origin, so without it every passkey
+     sign-in and registration in the app fails. Both set 2026-12-06.
 2. Render: `PASSKEY_SIGN_IN=on`, then let the service restart.
 3. Vercel > `boilerindy` > Settings > Environment Variables, Production:
    `VITE_PASSKEYS=on`, then redeploy production (it is read at build time).
