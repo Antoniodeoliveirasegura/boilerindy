@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   activeSourceFilter,
+  dateBlock,
+  dayHeading,
+  daysAway,
   eventSourceCounts,
   eventSourceOf,
   followedEventCount,
@@ -8,20 +11,25 @@ import {
   isOngoing,
   isDowntownEvent,
   listedTime,
+  listedToday,
   listingLink,
   matchesSourceFilter,
   runsFromEarlierDay,
+  startClock,
+  startDate,
   untilLabel,
 } from './campusEvents'
 
 // Issue #30: the shared campus events' link out, and the timing both pages
 // give every row, so a listing that runs for days stays listed until it ends.
-// Times are built in local time, so the day boundaries hold in any time zone.
+// Times are on the campus clock (October is EDT, UTC-4) and the answers hold
+// in any browser zone: the suite runs in this machine's zone, and CI's is UTC.
 
-const NOW = new Date(2026, 9, 14, 15, 0) // Wednesday 3:00 PM, local time
-const local = (day: number, hour: number, minute = 0) => new Date(2026, 9, day, hour, minute).toISOString()
-const shortDate = (date: Date) => date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
-const clock = (date: Date) => date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+const NOW = new Date('2026-10-14T15:00:00-04:00') // Wednesday 3:00 PM in Indianapolis
+const campus = (day: number, hour: number, minute = 0) =>
+  new Date(`2026-10-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00-04:00`).toISOString()
+// ICU writes a narrow no-break space before AM and PM.
+const plain = (text: string) => text.replace(/\s/g, ' ')
 
 describe('listingLink', () => {
   it('links a shared row to its listing and names the host', () => {
@@ -41,12 +49,12 @@ describe('listingLink', () => {
 })
 
 describe('timing by the end', () => {
-  const later = { startTime: local(14, 18), endTime: local(14, 20) }
-  const running = { startTime: local(14, 14), endTime: local(14, 16) }
-  const over = { startTime: local(14, 9), endTime: local(14, 10) }
-  const exhibit = { startTime: local(1, 10), endTime: local(31, 17) }
-  const startedNoEnd = { startTime: local(14, 14) }
-  const allDayToday = { startTime: local(14, 0), allDay: true }
+  const later = { startTime: campus(14, 18), endTime: campus(14, 20) }
+  const running = { startTime: campus(14, 14), endTime: campus(14, 16) }
+  const over = { startTime: campus(14, 9), endTime: campus(14, 10) }
+  const exhibit = { startTime: campus(1, 10), endTime: campus(31, 17) }
+  const startedNoEnd = { startTime: campus(14, 14) }
+  const allDayToday = { startTime: campus(14, 0), allDay: true }
 
   it('a row is over once its end has passed; with no end, at its start, or at the end of its day when all day', () => {
     expect(hasEnded(later, NOW)).toBe(false)
@@ -55,7 +63,7 @@ describe('timing by the end', () => {
     expect(hasEnded(exhibit, NOW)).toBe(false)
     expect(hasEnded(startedNoEnd, NOW)).toBe(true)
     expect(hasEnded(allDayToday, NOW)).toBe(false)
-    expect(hasEnded({ startTime: local(13, 0), allDay: true }, NOW)).toBe(true)
+    expect(hasEnded({ startTime: campus(13, 0), allDay: true }, NOW)).toBe(true)
   })
 
   it('ongoing means started and not over; from an earlier day only when it began before today', () => {
@@ -70,11 +78,60 @@ describe('timing by the end', () => {
   })
 
   it('says until when: a time today, a date later, and "ends today" for an end at midnight tonight', () => {
-    expect(untilLabel(running, NOW)).toBe(`until ${clock(new Date(running.endTime))}`)
-    expect(untilLabel(exhibit, NOW)).toBe(`until ${shortDate(new Date(2026, 9, 31))}`)
-    expect(untilLabel({ startTime: local(13, 0), endTime: local(15, 0) }, NOW)).toBe('ends today')
-    // A midnight end closes the day before it: Friday's midnight is Thursday.
-    expect(untilLabel({ startTime: local(13, 0), endTime: local(17, 0) }, NOW)).toBe(`until ${shortDate(new Date(2026, 9, 16))}`)
+    expect(plain(untilLabel(running, NOW))).toBe('until 4:00 PM')
+    expect(untilLabel(exhibit, NOW)).toBe('until Sat, Oct 31')
+    expect(untilLabel({ startTime: campus(13, 0), endTime: campus(15, 0) }, NOW)).toBe('ends today')
+    // A midnight end closes the day before it: Saturday's midnight closes Friday.
+    expect(untilLabel({ startTime: campus(13, 0), endTime: campus(17, 0) }, NOW)).toBe('until Fri, Oct 16')
+  })
+})
+
+// Read in the browser's zone, from Seoul (14 hours ahead in winter) the Purdue
+// ME Forum, Monday 5:30 PM on campus, read Tuesday 7:30 AM, a 10 AM row read
+// "All day" and an all-day row "2:00 PM".
+describe('the campus clock', () => {
+  const SUNDAY = new Date('2026-12-06T10:00:00-05:00') // Sunday 10:00 AM in Indianapolis (EST)
+  const forum = { startTime: '2026-12-07T22:30:00.000Z' } // Monday 5:30 PM on campus
+  const lecture = { startTime: '2026-12-07T15:00:00.000Z' } // Monday 10:00 AM on campus
+  // An all-day row from a campus calendar starts at midnight in Indianapolis;
+  // a student's date-only item is stored at 00:00 UTC, 7 PM the evening before.
+  const campusAllDay = { startTime: '2026-12-09T05:00:00.000Z', allDay: true }
+  const feedAllDay = { startTime: '2026-12-09T00:00:00.000Z', allDay: true }
+
+  it('dates and times a row in Indianapolis', () => {
+    expect(dayHeading(forum, SUNDAY)).toBe('Tomorrow')
+    expect(startDate(forum)).toBe('Mon, Dec 7')
+    expect(plain(startClock(forum))).toBe('5:30 PM')
+    expect(dateBlock(forum, SUNDAY)).toEqual({ day: 'Mon', date: 7 })
+    expect(daysAway(forum, SUNDAY)).toBe(1)
+    expect(listedToday(forum, SUNDAY)).toBe(false)
+    expect(plain(startClock(lecture))).toBe('10:00 AM')
+    expect(dayHeading({ startTime: '2026-12-07T04:59:00.000Z' }, SUNDAY)).toBe('Today') // 11:59 PM Sunday
+  })
+
+  it('keeps an all-day row on its own date, all day, from a campus calendar or a student feed', () => {
+    for (const row of [campusAllDay, feedAllDay]) {
+      expect(startClock(row)).toBe('All day')
+      expect(startDate(row)).toBe('Wed, Dec 9')
+      expect(dayHeading(row, SUNDAY)).toBe('Wed, Dec 9')
+      expect(listedTime(row, SUNDAY)).toBe(campusAllDay.startTime)
+      expect(isOngoing(row, new Date('2026-12-08T20:00:00-05:00'))).toBe(false)
+      expect(isOngoing(row, new Date('2026-12-09T00:00:00-05:00'))).toBe(true)
+      expect(hasEnded(row, new Date('2026-12-09T23:59:00-05:00'))).toBe(false)
+      expect(hasEnded(row, new Date('2026-12-10T00:00:01-05:00'))).toBe(true)
+    }
+    // A date-only end closes at its midnight on campus, not at 7 PM the evening before.
+    const week = { startTime: '2026-12-07T00:00:00.000Z', endTime: '2026-12-12T00:00:00.000Z', allDay: true }
+    expect(untilLabel(week, new Date('2026-12-09T12:00:00-05:00'))).toBe('until Fri, Dec 11')
+    expect(hasEnded(week, new Date('2026-12-11T21:00:00-05:00'))).toBe(false)
+  })
+
+  it('holds midnight across the clock change: the 1st of November runs 25 hours', () => {
+    const nov1 = { startTime: '2026-11-01T00:00:00.000Z', allDay: true }
+    expect(isOngoing(nov1, new Date('2026-11-01T00:00:00-04:00'))).toBe(true)
+    expect(hasEnded(nov1, new Date('2026-11-01T23:59:00-05:00'))).toBe(false)
+    expect(hasEnded(nov1, new Date('2026-11-02T00:00:01-05:00'))).toBe(true)
+    expect(dayHeading({ startTime: '2026-11-02T04:30:00.000Z' }, new Date('2026-11-01T12:00:00-05:00'))).toBe('Today') // 11:30 PM EST
   })
 })
 
