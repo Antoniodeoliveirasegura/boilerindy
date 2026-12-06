@@ -8,15 +8,20 @@ import { localIsoDate } from '../lib/localDate'
 import { aiCacheKey, readAiCache, writeAiCache } from '../lib/aiInsightCache'
 import {
   activeSourceFilter,
+  dateBlock,
+  dayHeading,
+  daysAway,
   eventSourceCounts,
   followedEventCount,
   hasEnded,
   isOngoing,
   isDowntownEvent,
   listedTime,
+  listedToday,
   listingLink,
   matchesSourceFilter,
   runsFromEarlierDay,
+  startClock,
   untilLabel,
   type CampusEventFields,
   type SourceFilter,
@@ -74,42 +79,12 @@ function categoryLabel(category: string) {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : CATEGORY_LABEL.event
 }
 
-function formatDate(dateString: string) {
-  const date = new Date(dateString)
-  const now = new Date()
-  const tomorrow = new Date(now)
-  tomorrow.setDate(tomorrow.getDate() + 1)
-
-  const isToday = date.toDateString() === now.toDateString()
-  const isTomorrow = date.toDateString() === tomorrow.toDateString()
-
-  if (isToday) return 'Today'
-  if (isTomorrow) return 'Tomorrow'
-
-  return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
-}
-
-function formatTime(dateString: string) {
-  const date = new Date(dateString)
-  if (date.getHours() === 0 && date.getMinutes() === 0) return 'All day'
-  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-}
-
-// Midnight of the local calendar day, so two times compare by date, not by
-// elapsed hours.
-function startOfDay(date: Date) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
-}
-
-// Counts calendar days, as the Today and Tomorrow date lines do. Rounding up
+// Counts campus days, as the Today and Tomorrow date lines do. Rounding up
 // elapsed 24-hour periods made an event three hours away read "In Tomorrow"
 // under a "Today" date line, and every later event one day too far.
-// Math.round absorbs the 23 and 25 hour days at a clock change.
-function getRelativeTime(dateString: string) {
-  const date = new Date(dateString)
-  const now = new Date()
-  const diffMs = date.getTime() - now.getTime()
-  const diffDays = Math.round((startOfDay(date) - startOfDay(now)) / (1000 * 60 * 60 * 24))
+function getRelativeTime(item: EventItem) {
+  const diffMs = new Date(listedTime(item)).getTime() - Date.now()
+  const diffDays = daysAway(item)
 
   if (diffMs < 0) return 'Event has passed'
   if (diffDays === 0) {
@@ -126,30 +101,20 @@ function getRelativeTime(dateString: string) {
 // The clock line of a row: its start time, or until when it runs for a row
 // still on from an earlier day (lib/campusEvents).
 function timeLine(item: EventItem) {
-  if (!runsFromEarlierDay(item)) return formatTime(item.startTime)
+  if (!runsFromEarlierDay(item)) return startClock(item)
   const until = untilLabel(item)
   return until.charAt(0).toUpperCase() + until.slice(1)
 }
 
 // The details card's relative time: a row on right now says until when.
 function relativeLine(item: EventItem) {
-  return isOngoing(item) ? `On now · ${untilLabel(item)}` : getRelativeTime(item.startTime)
+  return isOngoing(item) ? `On now · ${untilLabel(item)}` : getRelativeTime(item)
 }
 
 // Where the listed events come from: the shared rows are the campus calendars'.
 function sourcesLine(items: EventItem[], hasNoSources: boolean) {
   if (!items.some((item) => item.shared)) return 'from your calendar'
   return hasNoSources ? 'from campus calendars' : 'from your calendar and campus calendars'
-}
-
-function isToday(dateString: string) {
-  return new Date(dateString).toDateString() === new Date().toDateString()
-}
-
-// The departures-row date block: short weekday over the day of the month.
-function dateBlock(dateString: string) {
-  const date = new Date(dateString)
-  return { day: date.toLocaleDateString(undefined, { weekday: 'short' }), date: date.getDate() }
 }
 
 // Keyed by user (issue #219) and the local calendar day; lib/localDate explains
@@ -290,7 +255,7 @@ export default function Events() {
   const groupedItems = useMemo(() => {
     const groups: Record<string, EventItem[]> = {}
     for (const item of filteredItems) {
-      const dateKey = formatDate(listedTime(item))
+      const dateKey = dayHeading(item)
       if (!groups[dateKey]) groups[dateKey] = []
       groups[dateKey].push(item)
     }
@@ -535,12 +500,11 @@ export default function Events() {
                   {dateItems.map(item => {
                     const isSelected = selectedItem?.id === item.id
                     const past = hasEnded(item)
-                    const listedAt = listedTime(item)
-                    const block = dateBlock(listedAt)
+                    const block = dateBlock(item)
                     const listing = listingLink(item)
 
                     return (
-                      <li key={item.id} className={isToday(listedAt) ? 'urgent' : undefined}>
+                      <li key={item.id} className={listedToday(item) ? 'urgent' : undefined}>
                         <button
                           onClick={() => selectEvent(item)}
                           className={`-mx-3 w-[calc(100%+24px)] px-3 rounded-[var(--radius-md)] transition-colors ${
@@ -636,7 +600,7 @@ export default function Events() {
                       <Icon name="calendar" size={15} />
                     </span>
                     <div>
-                      <div className="text-[var(--color-txt-0)] font-display font-bold">{formatDate(listedTime(selectedItem))}</div>
+                      <div className="text-[var(--color-txt-0)] font-display font-bold">{dayHeading(selectedItem)}</div>
                       <div className="text-[var(--color-txt-2)] text-[12.5px] tnum">{timeLine(selectedItem)}</div>
                     </div>
                   </div>

@@ -70,6 +70,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -428,11 +429,11 @@ describe('sharing', () => {
   })
 
   it('on a phone, the share sheet says what the event is and when, with the day spelled out', async () => {
-    const start = new Date()
-    start.setDate(start.getDate() + 1)
-    start.setHours(17, 30, 0, 0)
+    // Tomorrow at 5:30 PM in Indianapolis, said on the campus clock in any zone.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-10-14T10:00:00-04:00'))
     auth.value = SIGNED_OUT
-    publicFeed = { ok: true, items: [{ ...campus('fuel', 'Boiler Fuel Up', 0, 'purdue_events'), startTime: start.toISOString() }] }
+    publicFeed = { ok: true, items: [{ ...campus('fuel', 'Boiler Fuel Up', 0, 'purdue_events'), startTime: '2026-10-15T21:30:00.000Z' }] }
     const share = vi.fn(async (_data: ShareData) => {})
     Object.defineProperty(navigator, 'share', { value: share, configurable: true })
     // A touch screen: the coarse pointer.
@@ -443,11 +444,10 @@ describe('sharing', () => {
     renderPage()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Share Boiler Fuel Up' }))
-    const day = start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
-    const time = start.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     expect(share).toHaveBeenCalledWith({
       title: 'Free food on campus - BoilerIndy',
-      text: `Free food at Boiler Fuel Up, ${day}, ${time}, on BoilerIndy`,
+      // ICU writes a narrow no-break space before PM.
+      text: expect.stringMatching(/^Free food at Boiler Fuel Up, Thu, Oct 15, 5:30\sPM, on BoilerIndy$/),
       url: link('/free-food?event=fuel&ref=share-free-food'),
     })
     expect(writeText).not.toHaveBeenCalled()

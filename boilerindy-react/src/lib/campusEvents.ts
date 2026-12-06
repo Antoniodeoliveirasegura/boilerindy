@@ -7,6 +7,12 @@
 // both pages time every row by its end: a row is listed until it is over, and
 // one still running from an earlier day is listed under today instead of
 // under a date already gone.
+//
+// Days and times are read on the campus clock, as on the app (its
+// src/lib/campus-date.ts), so an event at 5:30 PM in Indianapolis reads
+// 5:30 PM on its own day in any browser. Read in the browser's zone, from
+// Seoul (14 hours ahead) every row from 10 AM on moved to the next day, a
+// 10 AM row read "All day" and an all-day row "2:00 PM".
 
 /**
  * What the two pages read off a calendar row for its timing and its source.
@@ -28,7 +34,14 @@ export type CampusEventFields = {
 
 type Timed = Pick<CampusEventFields, 'startTime' | 'endTime' | 'allDay'>
 
-const DAY_MS = 24 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
+const CAMPUS_TIME_ZONE = 'America/Indiana/Indianapolis'
+const CAMPUS_DATE = new Intl.DateTimeFormat('en-US', { timeZone: CAMPUS_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' })
+const CAMPUS_CLOCK = new Intl.DateTimeFormat('en-US', { timeZone: CAMPUS_TIME_ZONE, hour: 'numeric', minute: '2-digit' })
+// A campus day is printed at its noon UTC, which no zone moves off the date.
+const DAY_NAME = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' })
+const WEEKDAY = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short' })
 
 /** The listing a shared row links out to, and the host the link names; null without an http(s) link. */
 export function listingLink(item: Pick<CampusEventFields, 'shared' | 'sourceUrl'>): { href: string; host: string } | null {
@@ -42,16 +55,57 @@ export function listingLink(item: Pick<CampusEventFields, 'shared' | 'sourceUrl'
   }
 }
 
-// Its end; an all-day row with no end runs to the end of its day, as on the
-// server and on Home; any other row ends when it starts.
-function endMs(item: Timed): number {
-  if (item.endTime) return new Date(item.endTime).getTime()
-  const start = new Date(item.startTime).getTime()
-  return item.allDay ? start + DAY_MS : start
+// ── The campus clock ────────────────────────────────────────────────────────
+
+/** `YYYY-MM-DD` of an instant in Indianapolis. */
+function campusDay(at: number | Date): string {
+  const part = Object.fromEntries(CAMPUS_DATE.formatToParts(at).map(({ type, value }) => [type, value]))
+  return `${part.year}-${part.month}-${part.day}`
 }
 
-function startOfDay(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate())
+// Midnight in Indianapolis on a campus day: 04:00 UTC under daylight saving
+// time and 05:00 UTC outside it (the clocks change at 2 AM, never at midnight).
+function campusMidnight(day: string): number {
+  const daylight = Date.parse(`${day}T04:00:00Z`)
+  return campusDay(daylight) === day ? daylight : daylight + HOUR_MS
+}
+
+function isCampusMidnight(ms: number): boolean {
+  return ms === campusMidnight(campusDay(ms))
+}
+
+function nextDay(day: string): string {
+  return new Date(Date.parse(`${day}T12:00:00Z`) + DAY_MS).toISOString().slice(0, 10)
+}
+
+function dayName(day: string): string {
+  return DAY_NAME.format(Date.parse(`${day}T12:00:00Z`))
+}
+
+// The day a date-only time names. The sync stores a student's date-only item
+// at 00:00 UTC of its date (the server runs in UTC); a campus calendar's
+// all-day row starts at midnight in Indianapolis.
+function dateOf(ms: number): string {
+  return ms % DAY_MS === 0 ? new Date(ms).toISOString().slice(0, 10) : campusDay(ms)
+}
+
+// The campus day a row starts on, and when: an all-day row at its midnight.
+function startDay(item: Timed): string {
+  const start = Date.parse(item.startTime)
+  return item.allDay ? dateOf(start) : campusDay(start)
+}
+
+function startMs(item: Timed): number {
+  return item.allDay ? campusMidnight(startDay(item)) : Date.parse(item.startTime)
+}
+
+// Its end; an all-day row with no end runs to the end of its day, as on the
+// server and on Home, and a date-only end closes at that date's midnight; any
+// other row ends when it starts.
+function endMs(item: Timed): number {
+  if (!item.endTime) return item.allDay ? campusMidnight(nextDay(startDay(item))) : startMs(item)
+  const end = Date.parse(item.endTime)
+  return item.allDay && end % DAY_MS === 0 ? campusMidnight(dateOf(end)) : end
 }
 
 /** Over: past its end. */
@@ -61,32 +115,70 @@ export function hasEnded(item: Timed, now: Date = new Date()): boolean {
 
 /** Started and not over yet. */
 export function isOngoing(item: Timed, now: Date = new Date()): boolean {
-  return new Date(item.startTime).getTime() <= now.getTime() && !hasEnded(item, now)
+  return startMs(item) <= now.getTime() && !hasEnded(item, now)
 }
 
-/** Started on an earlier day and still running. */
+/** Started on an earlier campus day and still running. */
 export function runsFromEarlierDay(item: Timed, now: Date = new Date()): boolean {
-  return isOngoing(item, now) && new Date(item.startTime) < startOfDay(now)
+  return isOngoing(item, now) && startDay(item) < campusDay(now)
 }
 
 /** The instant a row is listed and sorted at: its start, or now for one still running from an earlier day. */
 export function listedTime(item: Timed, now: Date = new Date()): string {
-  return runsFromEarlierDay(item, now) ? now.toISOString() : item.startTime
+  return runsFromEarlierDay(item, now) ? now.toISOString() : new Date(startMs(item)).toISOString()
+}
+
+// The campus day a row is listed under.
+function listedDay(item: Timed, now: Date): string {
+  return runsFromEarlierDay(item, now) ? campusDay(now) : startDay(item)
+}
+
+/** The day a row is listed under: "Today", "Tomorrow" or "Mon, Dec 7". */
+export function dayHeading(item: Timed, now: Date = new Date()): string {
+  const day = listedDay(item, now)
+  const today = campusDay(now)
+  if (day === today) return 'Today'
+  return day === nextDay(today) ? 'Tomorrow' : dayName(day)
+}
+
+/** Listed under today. */
+export function listedToday(item: Timed, now: Date = new Date()): boolean {
+  return listedDay(item, now) === campusDay(now)
+}
+
+/** The row's date block: the short weekday over the day of the month it is listed under. */
+export function dateBlock(item: Timed, now: Date = new Date()): { day: string; date: number } {
+  const day = listedDay(item, now)
+  return { day: WEEKDAY.format(Date.parse(`${day}T12:00:00Z`)), date: Number(day.slice(8)) }
+}
+
+/** The day a row starts, spelled out: "Mon, Dec 7". */
+export function startDate(item: Timed): string {
+  return dayName(startDay(item))
+}
+
+/** Its start on the campus clock, "5:30 PM", or "All day" for an all-day row or one starting at midnight. */
+export function startClock(item: Timed): string {
+  const start = startMs(item)
+  return item.allDay || isCampusMidnight(start) ? 'All day' : CAMPUS_CLOCK.format(start)
+}
+
+/** Campus days from today to the day a row starts: 0 today, 1 tomorrow. */
+export function daysAway(item: Timed, now: Date = new Date()): number {
+  return Math.round((Date.parse(startDay(item)) - Date.parse(campusDay(now))) / DAY_MS)
 }
 
 /**
  * "until 5:00 PM" when a row ends later today, "until Fri, Nov 14" when it
- * ends on a later day, and "ends today" at midnight tonight: an end at local
+ * ends on a later day, and "ends today" at midnight tonight: an end at
  * midnight closes the day before, as on Home.
  */
 export function untilLabel(item: Timed, now: Date = new Date()): string {
-  const end = new Date(endMs(item))
-  const endsAtMidnight = end.getHours() === 0 && end.getMinutes() === 0
-  const lastDay = endsAtMidnight ? new Date(end.getTime() - 1) : end
-  if (lastDay.toDateString() === now.toDateString()) {
-    return endsAtMidnight ? 'ends today' : `until ${end.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-  }
-  return `until ${lastDay.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}`
+  const end = endMs(item)
+  const endsAtMidnight = isCampusMidnight(end)
+  const lastDay = campusDay(endsAtMidnight ? end - 1 : end)
+  if (lastDay === campusDay(now)) return endsAtMidnight ? 'ends today' : `until ${CAMPUS_CLOCK.format(end)}`
+  return `until ${dayName(lastDay)}`
 }
 
 // ── Where a row came from: the source pills ─────────────────────────────────

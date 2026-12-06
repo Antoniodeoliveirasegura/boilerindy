@@ -76,6 +76,13 @@ that club (`followed`, see [Clubs I follow](#clubs-i-follow)):
   "sourceUrl": "https://events.iu.edu/event/...", "organizationKey": null, "followed": false }
 ```
 
+Both pages date and time every row, the student's own too, on the campus
+clock (`lib/campusEvents.ts`), as the app does: a row at 5:30 PM in
+Indianapolis reads 5:30 PM on its own day whatever the browser's zone. An
+all-day row reads All day on the date its `startTime` begins with: a student's
+date-only item is stored at 00:00 UTC, a campus calendar's all-day row at
+midnight in Indianapolis.
+
 On the 2026-10-17 fixtures (`test/campusEventsFeed.test.mjs`) the 31 rows the
 ingest plans list as 26: two away games, two club practices and the second
 Yoga class of the day are left out (the medical school's journal club and
