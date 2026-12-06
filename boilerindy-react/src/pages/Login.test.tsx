@@ -18,7 +18,14 @@ vi.mock('../context/ThemeContext', () => ({ useTheme: () => ({ dark: false, togg
 // Passkeys (issue #446): off, as in a build without VITE_PASSKEYS, unless a
 // test turns them on.
 const passkey = vi.hoisted(() => ({ enabled: false, signIn: vi.fn(async () => ({})), signOut: vi.fn(async () => ({})) }))
+// The emailed code with no password (issue #638).
+const emailCode = vi.hoisted(() => ({
+  send: vi.fn(async (_email: string, _name?: string) => {}),
+  verify: vi.fn(async (_email: string, _token: string) => ({})),
+}))
 vi.mock('../lib/supabase', () => ({
+  sendEmailCode: emailCode.send,
+  verifyEmailCode: emailCode.verify,
   sendPasswordResetEmail: vi.fn(),
   signInWithEmail: vi.fn(async () => ({})),
   signInWithGoogle: vi.fn(),
@@ -126,6 +133,81 @@ afterEach(() => {
   passkey.enabled = false
   passkey.signIn.mockReset()
   passkey.signOut.mockClear()
+  emailCode.send.mockReset()
+  emailCode.verify.mockReset()
+})
+
+describe('Login: an emailed code, with no password (issue #638)', () => {
+  const codeButton = () => screen.getByRole('button', { name: 'Email me a code instead' })
+
+  test('sends a code to the address, and the sixth digit signs in through Supabase, with no trust box', async () => {
+    const establishSession = vi.fn(async () => ({ user: { id: 'u1' }, onboarding: { linkedSourceCount: 1 } }))
+    Object.assign(auth, { establishSession })
+    renderLoginWithLanding()
+    fireEvent.change(emailField(), { target: { value: 'student@gmail.com' } })
+    fireEvent.click(codeButton())
+    await screen.findByRole('heading', { level: 1, name: 'Enter the code' })
+    expect(emailCode.send).toHaveBeenCalledWith('student@gmail.com', undefined)
+    expect(screen.getByText('Sent to student@gmail.com')).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /Trust this device/ })).toBeNull()
+    typeCode('481902')
+    await signedInPage()
+    expect(emailCode.verify).toHaveBeenCalledWith('student@gmail.com', '481902')
+    expect(establishSession).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(fetch)).not.toHaveBeenCalledWith('/api/auth/sign-in/verify', expect.anything())
+  })
+
+  test('needs only an email to sign in, and on Create account a name, which it sends', async () => {
+    renderLogin()
+    fireEvent.click(codeButton())
+    expect(emailField()).toHaveAttribute('aria-invalid', 'true')
+    expect(passwordField()).not.toHaveAttribute('aria-invalid')
+    expect(emailCode.send).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
+    fireEvent.change(emailField(), { target: { value: 'new@icloud.com' } })
+    fireEvent.click(codeButton())
+    expect(document.getElementById('name')).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(document.getElementById('name')!, { target: { value: 'Sam Student' } })
+    fireEvent.click(codeButton())
+    await screen.findByRole('heading', { level: 1, name: 'Enter the code' })
+    expect(emailCode.send).toHaveBeenCalledWith('new@icloud.com', 'Sam Student')
+  })
+
+  test('a wrong or old code says so plainly, and "Send a new code" sends another', async () => {
+    emailCode.verify.mockRejectedValueOnce(Object.assign(new Error('Token has expired or is invalid'), { status: 403, code: 'otp_expired' }))
+    renderLogin()
+    fireEvent.change(emailField(), { target: { value: 'student@gmail.com' } })
+    fireEvent.click(codeButton())
+    await screen.findByRole('heading', { level: 1, name: 'Enter the code' })
+    typeCode('000000')
+    await waitFor(() => expect(codeNote()).toHaveTextContent('That code is wrong or has expired. Check it, or send a new one.'))
+    expect(codeField()).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Send a new code' }))
+    expect(await screen.findByText('A new code is on the way.')).toBeInTheDocument()
+    expect(emailCode.send).toHaveBeenCalledTimes(2)
+    expect(emailCode.send).toHaveBeenLastCalledWith('student@gmail.com')
+  })
+
+  test('a code the API will not sign in is dropped, and the page goes back to the form and says so', async () => {
+    renderLogin()
+    fireEvent.change(emailField(), { target: { value: 'student@gmail.com' } })
+    fireEvent.click(codeButton())
+    await screen.findByRole('heading', { level: 1, name: 'Enter the code' })
+    typeCode('481902')
+    expect(await screen.findByText(/Could not finish signing in. Send yourself a new code/)).toBeInTheDocument()
+    expect(passkey.signOut).toHaveBeenCalledWith({ scope: 'local' })
+    expect(screen.getByRole('heading', { level: 1, name: 'Welcome back' })).toBeInTheDocument()
+    expect(emailField()).toHaveValue('student@gmail.com')
+  })
+
+  test('a send refused for too many codes says to wait', async () => {
+    emailCode.send.mockRejectedValueOnce(Object.assign(new Error('rate limited'), { status: 429, code: 'over_email_send_rate_limit' }))
+    renderLogin()
+    fireEvent.change(emailField(), { target: { value: 'student@gmail.com' } })
+    fireEvent.click(codeButton())
+    expect(await screen.findByText('Too many codes for this email. Wait a minute, then send a new one.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Welcome back' })).toBeInTheDocument()
+  })
 })
 
 describe('Login: passkeys', () => {
