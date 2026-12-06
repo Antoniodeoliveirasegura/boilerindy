@@ -35,6 +35,7 @@ reads ask:
 | `GET /api/me/calendar?shared=1` | The categories the read names, as `listCalendarItems` gives its own filter precedence (`category` over `categories`, none for both). The Events and Free Food window (`categories=campus_event,event,deadline&limit=500&shared=1`, `CAMPUS_EVENTS_CALENDAR` in `boilerindy-react/src/lib/queries/userData.ts`) gets both. |
 | `GET /api/me/events` | Both categories, with the student's `event` rows. No page reads it today. |
 | `GET /api/campus-events/free-food` | Both categories, the rows with free food alone, and no student's rows: the signed-out Free Food page's read, with no session ([Signed out](#signed-out)). |
+| `GET /api/campus-events` | Both categories, every row, and no student's rows: the native app's Events for a guest (boilerindy-app #202), with no session ([Signed out](#signed-out)). |
 
 Nothing else asks, so the Tasks page, Home, the assistant and the native app's
 task list read exactly what they read before, and a shared row never reaches a
@@ -152,6 +153,15 @@ same rules, narrowed to the ones with free food.
   not load and offers a retry.
 - With `CAMPUS_EVENTS_FEED` off it answers `{ "ok": true, "items": [] }` and
   reads nothing, as the signed-in pages then list no shared rows either.
+
+The native app lets a guest browse every campus event, not only the free food
+(boilerindy-app #202), through `GET /api/campus-events`: the same answer by the
+same rules for every row the signed-in read may list, free food or not
+(`readPublicCampusEventRows` and `planSharedCalendarItems`), up to
+`SHARED_EVENTS_MAX_ROWS`. Everything in the list above holds for it too, with
+its own minute's copy in the stale cache (`campus-events:all`, so the free-food
+read never answers from it) and "Could not load campus events. Please try
+again." on a failure. No website page reads it.
 
 The signed-out page shows the All sources, Purdue, IU and Downtown pills (never
 My calendar), and nothing that needs an account: no "Connect a calendar source"

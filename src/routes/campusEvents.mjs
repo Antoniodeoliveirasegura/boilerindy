@@ -1,12 +1,20 @@
 import express from 'express'
-import { applyDowntownSwitch, planPublicFreeFoodItems, readPublicFreeFoodRows } from '../campusEventsFeed.mjs'
+import {
+  applyDowntownSwitch,
+  planPublicFreeFoodItems,
+  planSharedCalendarItems,
+  readPublicCampusEventRows,
+  readPublicFreeFoodRows,
+} from '../campusEventsFeed.mjs'
 import { campusYmd, nextCampusClockTime, runCampusEventsIngest } from '../campusEventsIngest.mjs'
 import { isTransientFailure } from '../cronTick.mjs'
 import { DB_FEATURES, isSchemaMissingError, respondDbError, respondSchemaMissing } from '../dbErrors.mjs'
 import { CAMPUS_BORD_READ_AT, enabledEngageSources } from '../sharedEvents.mjs'
 
-// Shared campus events (issue #30): the ingest cron route, and the public
-// free-food read behind a signed-out visitor's /free-food (issue #366). The
+// Shared campus events (issue #30): the ingest cron route, the public
+// free-food read behind a signed-out visitor's /free-food (issue #366), and
+// the public read of every campus event behind the native app's Events for a
+// guest (boilerindy-app #202). The
 // Supabase pg_cron job in db/supabase-campus-events-ingest.sql calls the
 // ingest every 6 hours with the same bearer token as the source re-sync, or
 // this process runs it on its own timer with SCHEDULED_JOBS_IN_PROCESS on
@@ -36,14 +44,18 @@ const CAMPUS_BORD_DB_ERROR = { ...DB_FEATURES.campus_events, fallback: "Could no
 const PUBLIC_FREE_FOOD_CACHE_KEY = 'campus-events:free-food'
 const PUBLIC_FREE_FOOD_CACHE_MS = 60 * 1000
 const PUBLIC_FREE_FOOD_DB_ERROR = { ...DB_FEATURES.campus_events, fallback: 'Could not load free food events. Please try again.' }
+// The read of every campus event keeps its own copy for the same minute.
+const PUBLIC_EVENTS_CACHE_KEY = 'campus-events:all'
+const PUBLIC_EVENTS_DB_ERROR = { ...DB_FEATURES.campus_events, fallback: 'Could not load campus events. Please try again.' }
 
 /**
  * The signed-out free-food read (issue #366), mounted by server.mjs in its
  * public reads block, before the session middleware, so it never sees a
  * session: GET /api/campus-events/free-food answers the shared campus events
  * with free food to anyone, from campus_events alone (src/campusEventsFeed.mjs),
- * and never a student's own calendar rows. The answer is the same for every
- * caller, so the edge may cache it; a failed read is never cached anywhere.
+ * and never a student's own calendar rows. GET /api/campus-events answers every
+ * shared campus event the same way. The answer is the same for every caller,
+ * so the edge may cache it; a failed read is never cached anywhere.
  *
  * @param {object}   deps
  * @param {object}   deps.supabase               the Supabase client
@@ -84,7 +96,25 @@ export function createCampusEventsPublicRouter({
     }
   }
 
+  // The same answer for every campus event, free food or not: the native app's
+  // Events for a guest (boilerindy-app #202), planned by the signed-in read's
+  // rules (planSharedCalendarItems) with both categories.
+  async function handlePublicCampusEvents(_req, res) {
+    try {
+      const rows = sharedEventsFeed
+        ? await getCached(PUBLIC_EVENTS_CACHE_KEY, PUBLIC_FREE_FOOD_CACHE_MS, () => readPublicCampusEventRows(supabase))
+        : []
+      res.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600')
+      res.json({ ok: true, items: applyDowntownSwitch(planSharedCalendarItems(rows), downtownEnabled) })
+    } catch (error) {
+      // An empty list here would read as "no events" to every guest.
+      res.set('Cache-Control', 'no-store')
+      respondDbError(res, error, PUBLIC_EVENTS_DB_ERROR)
+    }
+  }
+
   router.get('/api/campus-events/free-food', publicReadIpRateLimit, publicReadRateLimit, handlePublicFreeFood)
+  router.get('/api/campus-events', publicReadIpRateLimit, publicReadRateLimit, handlePublicCampusEvents)
 
   return router
 }

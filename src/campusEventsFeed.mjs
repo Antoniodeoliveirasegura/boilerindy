@@ -348,3 +348,24 @@ export async function readPublicFreeFoodRows(supabase, { now = new Date() } = {}
   if (error) throw error
   return data || []
 }
+
+// ── The signed-out read of every campus event (boilerindy-app #202) ─────────
+
+/**
+ * Read the rows for GET /api/campus-events, the native app's Events for a
+ * guest: listSharedCalendarItems's query, every row it may list, free food or
+ * not, up to SHARED_EVENTS_MAX_ROWS. Like readPublicFreeFoodRows it reads
+ * campus_events alone and throws on a failure, so no visitor or edge copy is
+ * told there are no events when the read failed. The route plans the rows per
+ * request with planSharedCalendarItems, the signed-in read's rules.
+ * @param {object} supabase the Supabase client
+ * @param {{ now?: Date }} [options]
+ * @returns {Promise<object[]>} campus_events rows
+ */
+export async function readPublicCampusEventRows(supabase, { now = new Date() } = {}) {
+  const buildQuery = (columns) =>
+    listableRowsQuery(supabase, now, columns).order('starts_at', { ascending: true }).order('id', { ascending: true })
+  const { data, error } = await selectListableRows(buildQuery, SHARED_EVENTS_MAX_ROWS)
+  if (error) throw error
+  return data || []
+}
