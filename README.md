@@ -136,6 +136,7 @@ code starts reading a name that file does not list (issue #210).
 | `RESEND_API_KEY`, `RESEND_FROM`, `MAIL_REPLY_TO`, `MAIL_POSTAL_ADDRESS` | Outbound email: advertiser password resets, the Purdue email verification codes (issue #181), the two-step sign-in codes and the heads-up to `abuse@boilerindy.app` about each new content report (spaced out, see [docs/moderation.md](docs/moderation.md#new-report-alerts)), on the same sender; blank keeps email off, and a production code request then answers 503 while a report alert is skipped and logged |
 | `LOGIN_TWO_FACTOR` | `off` (default; only `on`, `1` or `true` turn it on). When on, email + password sign-in and sign-up wait on an emailed 6-digit code; "Trust this device" skips it for 30 days; Google sign-in skips it. Needs step 41 below and, in production, `RESEND_*` with a domain that delivers to students. Locally without `RESEND_*`, the code prints to the server console |
 | `LOGIN_TWO_FACTOR_SYNC_GATE` | `off` (default) until the native app has a code screen. When `on`, `POST /api/auth/supabase-sync` refuses password-only Supabase tokens, so the code cannot be skipped |
+| `PASSKEY_SIGN_IN` | `off` (default; only `on`, `1` or `true` turn it on). When on, a Supabase token from a passkey sign-in (`amr` method `passkey`) skips the emailed code at `POST /api/auth/supabase-sync`, as Google does. Turn it on with the website's `VITE_PASSKEYS` and the Supabase Passkeys settings. See [docs/passkeys.md](docs/passkeys.md) |
 | `TRANSLOC_API_KEY` | Live transit feed. Blank turns transit off: `/api/transit/*` answers 503 `Transit is not configured.` |
 | `NUTRISLICE_API_BASE`, `NUTRISLICE_CACHE_MS` | Dining menu upstream and how long its answers are cached |
 | `PARKING_STATUS_URL`, `PARKING_STATUS_CACHE_MS` | Garage occupancy upstream and its cache window |
@@ -191,6 +192,7 @@ Open `boilerindy-react/.env` and fill in:
 |---|---|
 | `VITE_SUPABASE_URL` | Same Supabase URL as the backend |
 | `VITE_SUPABASE_ANON_KEY` | Supabase dashboard → Settings → API → anon (public) key |
+| `VITE_PASSKEYS` | Optional, off by default (only `on`, `1` or `true` turn it on). Shows "Sign in with a passkey" on `/login` and the Passkeys card in Settings. See [docs/passkeys.md](docs/passkeys.md) |
 
 Leave `VITE_API_PROXY` commented out - it defaults to `http://127.0.0.1:3000` which is where the local backend runs.
 

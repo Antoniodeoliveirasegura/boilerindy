@@ -10,6 +10,7 @@ import { reregisterThisDevice } from '../lib/push'
 import Icon from '../components/Icons'
 import PushNotificationsCard from '../components/settings/PushNotificationsCard'
 import BlockedUsersCard from '../components/settings/BlockedUsersCard'
+import PasskeysCard from '../components/settings/PasskeysCard'
 import PurdueEmailVerification from '../components/PurdueEmailVerification'
 import { useConfirm } from '../hooks/useConfirm'
 import StatusBanner from '../components/StatusBanner'
@@ -520,6 +521,8 @@ export default function Settings() {
               </button>
             </div>
           </form>
+
+          <PasskeysCard />
 
           {/* Shown in every PURDUE_AUTH_MODE: an emailed code links a Purdue
               address even with CAS and the mock off (issue #181). */}

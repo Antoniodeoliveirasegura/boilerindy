@@ -55,6 +55,30 @@ function googleSession(googleUser) {
   }
 }
 
+// Passkey sign-in (enablePasskeys, issue #446): the access token the mocked
+// /passkeys/authentication/verify answers, which supabase-sync then accepts
+// for the signed-in test user, as the server does for a passkey `amr`.
+const PASSKEY_ACCESS_TOKEN = 'e2e-passkey-access-token'
+
+function passkeySession(user) {
+  return {
+    access_token: PASSKEY_ACCESS_TOKEN,
+    token_type: 'bearer',
+    expires_in: 3600,
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    refresh_token: 'e2e-passkey-refresh-token',
+    user: {
+      id: user.id,
+      aud: 'authenticated',
+      role: 'authenticated',
+      email: user.email,
+      app_metadata: { provider: 'email', providers: ['email'] },
+      user_metadata: { full_name: user.name },
+      created_at: new Date().toISOString(),
+    },
+  }
+}
+
 function defaultOnboarding(overrides = {}) {
   return {
     linkedSourceCount: 1,
@@ -742,6 +766,10 @@ export const test = base.extend({
       // The Google account for the OAuth round trip; null keeps Supabase Auth
       // disabled, as every other spec expects.
       googleUser: null,
+      // The account's passkeys for Supabase Auth's passkey routes, as
+      // { id, friendly_name, created_at, credentialId }; null keeps them
+      // disabled (enablePasskeys turns them on).
+      passkeys: null,
       // When the pretend Render instance is up (coldStart): an /api call made
       // before then waits for it. 0 is a warm server.
       awakeAt: 0,
@@ -763,11 +791,92 @@ export const test = base.extend({
     // turned on the Google round trip: /authorize stands in for Google and
     // sends the browser straight back to /auth/callback with a code, and the
     // PKCE exchange answers a session for the Google account.
+    // Supabase Auth's passkey routes (enablePasskeys, issue #446). The
+    // browser runs the real WebAuthn ceremony against Chromium's virtual
+    // authenticator; this hands out the options and accepts any credential it
+    // registered or was told about, without checking signatures.
+    const passkeyRoute = (route, url) => {
+      const req = route.request()
+      const { pathname } = url
+      const method = req.method()
+      const body = () => {
+        try {
+          return req.postDataJSON() || {}
+        } catch {
+          return {}
+        }
+      }
+      const challenge = () => Buffer.from(crypto.randomUUID()).toString('base64url')
+      const expires_at = Math.floor(Date.now() / 1000) + 300
+      const signedIn = /^Bearer .+/.test(req.headers().authorization || '')
+      const noSession = () => json(route, 401, { code: 401, error_code: 'no_authorization', msg: 'This endpoint requires a valid Bearer token' })
+      const visible = () => state.passkeys.map(({ credentialId, ...row }) => row)
+
+      if (pathname.endsWith('/passkeys/authentication/options') && method === 'POST') {
+        return json(route, 200, {
+          challenge_id: 'e2e-authentication-challenge',
+          expires_at,
+          options: { challenge: challenge(), rpId: 'localhost', timeout: 60_000, userVerification: 'preferred', allowCredentials: [] },
+        })
+      }
+      if (pathname.endsWith('/passkeys/authentication/verify') && method === 'POST') {
+        const row = state.passkeys.find((p) => p.credentialId === body().credential?.id)
+        if (!row) return json(route, 400, { code: 400, error_code: 'webauthn_credential_not_found', msg: 'Passkey not found' })
+        row.last_used_at = new Date().toISOString()
+        return json(route, 200, passkeySession(state.user))
+      }
+      if (pathname.endsWith('/passkeys/registration/options') && method === 'POST') {
+        if (!signedIn) return noSession()
+        return json(route, 200, {
+          challenge_id: 'e2e-registration-challenge',
+          expires_at,
+          options: {
+            challenge: challenge(),
+            rp: { id: 'localhost', name: 'BoilerIndy' },
+            user: { id: Buffer.from(state.user.id).toString('base64url'), name: state.user.email, displayName: state.user.name },
+            pubKeyCredParams: [
+              { type: 'public-key', alg: -7 },
+              { type: 'public-key', alg: -257 },
+            ],
+            timeout: 60_000,
+            attestation: 'none',
+            authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'preferred' },
+            excludeCredentials: [],
+          },
+        })
+      }
+      if (pathname.endsWith('/passkeys/registration/verify') && method === 'POST') {
+        if (!signedIn) return noSession()
+        const row = {
+          id: `e2e-passkey-${state.passkeys.length + 1}`,
+          friendly_name: 'Chrome on this computer',
+          created_at: new Date().toISOString(),
+          credentialId: body().credential?.id,
+        }
+        state.passkeys.push(row)
+        return json(route, 200, { id: row.id, friendly_name: row.friendly_name, created_at: row.created_at })
+      }
+      if (/\/passkeys\/?$/.test(pathname) && method === 'GET') {
+        return signedIn ? json(route, 200, visible()) : noSession()
+      }
+      const one = /\/passkeys\/([^/]+)\/?$/.exec(pathname)
+      if (one && method === 'DELETE') {
+        if (!signedIn) return noSession()
+        state.passkeys = state.passkeys.filter((p) => p.id !== one[1])
+        return route.fulfill({ status: 204 })
+      }
+      return null
+    }
+
     await context.route('**/auth/v1/**', (route) => {
       const url = new URL(route.request().url())
       const { pathname } = url
       if (pathname.endsWith('/auth/v1/recover')) {
         return json(route, 200, {})
+      }
+      if (state.passkeys) {
+        const handled = passkeyRoute(route, url)
+        if (handled) return handled
       }
       if (state.googleUser && pathname.endsWith('/auth/v1/authorize')) {
         const back = new URL(url.searchParams.get('redirect_to'))
@@ -849,6 +958,11 @@ export const test = base.extend({
 
       if (pathname === '/api/auth/supabase-sync') {
         state.authBodies.push({ path: pathname, body: bodyOf() })
+        // A passkey's token signs the test user in, with no code step, as the
+        // server does with PASSKEY_SIGN_IN on.
+        if (state.passkeys && req.headers().authorization === `Bearer ${PASSKEY_ACCESS_TOKEN}`) {
+          state.loggedIn = true
+        }
         // The Google round trip's token signs its account in, as the server
         // does for a first Google sign-in.
         if (state.googleUser && req.headers().authorization === `Bearer ${GOOGLE_ACCESS_TOKEN}`) {
@@ -1535,6 +1649,17 @@ export const test = base.extend({
       // code exchange and supabase-sync sign this new Google account in.
       enableGoogleSignIn(overrides = {}) {
         state.googleUser = { id: 'e2e-google-user', email: 'new.student@gmail.com', name: 'New Student', ...overrides }
+      },
+      // Turns on Supabase Auth's passkey routes (issue #446). `credentialIds`
+      // are passkeys already on the account (base64url, as the browser reports
+      // a credential's id), e.g. one put on the virtual authenticator.
+      enablePasskeys({ credentialIds = [] } = {}) {
+        state.passkeys = credentialIds.map((credentialId, i) => ({
+          id: `e2e-passkey-seeded-${i + 1}`,
+          friendly_name: 'iCloud Keychain',
+          created_at: '2026-12-01T12:00:00.000Z',
+          credentialId,
+        }))
       },
       // A Render cold start from now (issue #389): the free instance sleeps
       // when idle and takes up to about 30 s to boot, and every call waits.

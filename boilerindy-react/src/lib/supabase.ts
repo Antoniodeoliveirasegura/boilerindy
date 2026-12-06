@@ -1,4 +1,4 @@
-import { createClient } from '@supabase/supabase-js'
+import { createClient, type PasskeyListItem } from '@supabase/supabase-js'
 
 // Supabase browser client + OAuth/password helpers. Migrated to TypeScript (issue #20).
 
@@ -86,6 +86,69 @@ export const signInWithEmail = async (email: string, password: string) => {
   const { data, error } = await supabase.auth.signInWithPassword({ email, password })
   if (error) throw error
   return data
+}
+
+// ── Passkeys (issue #446, docs/passkeys.md) ──────────────────────────────────
+// Supabase Auth runs the WebAuthn ceremony. Its docs still call passkeys
+// experimental, so the UI stays off unless the build sets VITE_PASSKEYS. The
+// client needs no opt-in: supabase-js 2.119 ignores `experimental.passkey`.
+
+export type Passkey = PasskeyListItem
+
+/** True when the build turned passkeys on and this browser can use them. */
+export const passkeysEnabled = () =>
+  ['on', '1', 'true'].includes(String(import.meta.env.VITE_PASSKEYS ?? '').trim().toLowerCase()) &&
+  typeof window !== 'undefined' &&
+  typeof window.PublicKeyCredential === 'function'
+
+/** Signs in with a passkey the browser offers (a discoverable credential: no email typed). */
+export const signInWithPasskey = async () => {
+  const { data, error } = await supabase.auth.signInWithPasskey()
+  if (error) throw error
+  return data
+}
+
+/** Adds a passkey to the signed-in account. Needs a Supabase session in this browser. */
+export const registerPasskey = async () => {
+  const { data, error } = await supabase.auth.registerPasskey()
+  if (error) throw error
+  return data
+}
+
+export const listPasskeys = async (): Promise<Passkey[]> => {
+  const { data, error } = await supabase.auth.passkey.list()
+  if (error) throw error
+  return data ?? []
+}
+
+export const deletePasskey = async (passkeyId: string) => {
+  const { error } = await supabase.auth.passkey.delete({ passkeyId })
+  if (error) throw error
+}
+
+/**
+ * True when the person closed the passkey prompt, or it timed out: the browser
+ * already said so, so the page shows no error. supabase-js wraps the browser's
+ * NotAllowedError or AbortError in a WebAuthnError's `cause`.
+ */
+export const isPasskeyCancel = (error: unknown) => {
+  const name = (error as { cause?: { name?: unknown } } | null)?.cause?.name
+  return name === 'NotAllowedError' || name === 'AbortError'
+}
+
+/** A sentence for a passkey failure that is not a cancel. */
+export const passkeyErrorMessage = (error: unknown, fallback: string) => {
+  const code = (error as { code?: unknown } | null)?.code
+  if (code === 'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED' || code === 'webauthn_credential_exists') {
+    return 'This device already has a passkey for your account.'
+  }
+  if (code === 'passkey_disabled') return 'Passkeys are not available right now. Sign in another way.'
+  if (code === 'webauthn_challenge_expired') return 'That took too long. Please try again.'
+  if (code === 'too_many_passkeys') return 'Your account has as many passkeys as it can hold. Remove one first.'
+  if ((error as { name?: unknown } | null)?.name === 'AuthSessionMissingError') {
+    return 'Sign out and sign in again, then add your passkey.'
+  }
+  return fallback
 }
 
 export const signOut = async () => {
