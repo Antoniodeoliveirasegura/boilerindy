@@ -779,6 +779,9 @@ const withBord = () => bySource({ 'campusbord.com': () => json(CAMPUS_BORD) })
 test("Campus Bord's request is its page's own load-more call: approved events not over yet, a page of 100", () => {
   assert.equal(campusBordPageUrl(sourceByKey('campus_bord')), BORD_URL)
   assert.equal(campusBordPageUrl(sourceByKey('campus_bord'), 1), 'https://campusbord.com/api/event/get/0/100/100')
+  // CAMPUS_BORD_KEY rides along as ?key=, the owner's way past their Cloudflare check.
+  assert.equal(campusBordPageUrl(sourceByKey('campus_bord'), 0, 'k1/+'), `${BORD_URL}?key=k1%2F%2B`)
+  assert.equal(campusBordPageUrl(sourceByKey('campus_bord'), 0, ''), BORD_URL)
 })
 
 test("Campus Bord's days and times are campus wall-clock text; an end at or before the start is the next day's", () => {
@@ -827,7 +830,8 @@ test('Campus Bord is read with one POST; a full page reads as incomplete rather 
   }
   const read = await fetchSourceListings(source, { fetchImpl: answer(CAMPUS_BORD), now: BORD_NOW, sleep: noSleep, log: quiet })
   assert.deepEqual(requests.map(({ url, init }) => [url, init.method, init.headers.accept]), [[BORD_URL, 'POST', 'application/json']])
-  assert.equal(requests[0].init.headers['user-agent'], 'BoilerIndy campus app (+https://www.boilerindy.app)')
+  // A browser's user agent, as the board's owner asked; every other source keeps ours.
+  assert.match(requests[0].init.headers['user-agent'], /^Mozilla\/5\.0 .+ Chrome\/\d+/)
   assert.deepEqual([read.complete, read.error, read.pages, read.listings.length], [true, null, 1, 7])
 
   requests.length = 0

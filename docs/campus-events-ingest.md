@@ -392,9 +392,12 @@ the source.
 
 ### Turning Campus Bord on (owner)
 
-1. Set `CAMPUS_EVENTS_CAMPUS_BORD=on` on Render and redeploy ("Save and
-   deploy", or Manual Deploy > Deploy latest commit: a restart alone keeps the
-   old settings). With `SCHEDULED_JOBS_IN_PROCESS` on, the boot line
+1. Set `CAMPUS_EVENTS_CAMPUS_BORD=on` and `CAMPUS_BORD_KEY` (the key the
+   board's owner gave us, kept out of the repo) on Render and redeploy ("Save
+   and deploy", or Manual Deploy > Deploy latest commit: a restart alone keeps
+   the old settings). The read sends the key as `?key=` with a browser's user
+   agent, as the owner asked on 2026-12-07; without it Cloudflare answers
+   Render's read with its "Just a moment..." page (403). With `SCHEDULED_JOBS_IN_PROCESS` on, the boot line
    `[scheduled-jobs] ...` ends with "Campus Bord's daily read at 11:15 in
    Indianapolis, next HH:MM UTC".
 2. Wait for 11:15 in Indianapolis, or after it press Read now on the admin
