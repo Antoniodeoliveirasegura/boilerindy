@@ -55,6 +55,30 @@ function googleSession(googleUser) {
   }
 }
 
+// The emailed code (enableEmailCode, issue #638): the code the mocked /verify
+// takes, and the access token it answers, which supabase-sync then accepts.
+export const EMAIL_CODE = '135792'
+const EMAIL_CODE_ACCESS_TOKEN = 'e2e-email-code-access-token'
+
+function emailCodeSession(codeUser) {
+  return {
+    access_token: EMAIL_CODE_ACCESS_TOKEN,
+    token_type: 'bearer',
+    expires_in: 3600,
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    refresh_token: 'e2e-email-code-refresh-token',
+    user: {
+      id: codeUser.id,
+      aud: 'authenticated',
+      role: 'authenticated',
+      email: codeUser.email,
+      app_metadata: { provider: 'email', providers: ['email'] },
+      user_metadata: codeUser.name ? { full_name: codeUser.name } : {},
+      created_at: new Date().toISOString(),
+    },
+  }
+}
+
 // Passkey sign-in (enablePasskeys, issue #446): the access token the mocked
 // /passkeys/authentication/verify answers, which supabase-sync then accepts
 // for the signed-in test user, as the server does for a passkey `amr`.
@@ -874,6 +898,19 @@ export const test = base.extend({
       if (pathname.endsWith('/auth/v1/recover')) {
         return json(route, 200, {})
       }
+      if (state.emailCodeSends && pathname.endsWith('/auth/v1/otp')) {
+        state.emailCodeSends.push(route.request().postDataJSON())
+        return json(route, 200, {})
+      }
+      if (state.emailCodeSends && pathname.endsWith('/auth/v1/verify')) {
+        const { email, token } = route.request().postDataJSON()
+        if (token !== EMAIL_CODE) {
+          return json(route, 403, { code: 'otp_expired', error_code: 'otp_expired', msg: 'Token has expired or is invalid' })
+        }
+        const name = state.emailCodeSends.at(-1)?.data?.full_name || ''
+        state.emailCodeUser = { id: 'e2e-email-code-user', email, name }
+        return json(route, 200, emailCodeSession(state.emailCodeUser))
+      }
       if (state.passkeys) {
         const handled = passkeyRoute(route, url)
         if (handled) return handled
@@ -965,6 +1002,13 @@ export const test = base.extend({
         }
         // The Google round trip's token signs its account in, as the server
         // does for a first Google sign-in.
+        // An emailed code's token signs its address in, and makes the account
+        // for a new one, with no second code (amr otp counts as both steps).
+        if (state.emailCodeUser && req.headers().authorization === `Bearer ${EMAIL_CODE_ACCESS_TOKEN}`) {
+          const { id, email, name } = state.emailCodeUser
+          state.user = { ...state.user, id, email, name, authProvider: 'email', purdueEmail: null, hasPurdueLinked: false }
+          state.loggedIn = true
+        }
         if (state.googleUser && req.headers().authorization === `Bearer ${GOOGLE_ACCESS_TOKEN}`) {
           const { id, email, name } = state.googleUser
           state.user = { ...state.user, id, email, name, authProvider: 'google', purdueEmail: null, hasPurdueLinked: false }
@@ -1660,6 +1704,12 @@ export const test = base.extend({
           created_at: '2026-12-01T12:00:00.000Z',
           credentialId,
         }))
+      },
+      // Turns on Supabase's emailed code (issue #638): /otp records each send
+      // in `emailCodeSends`, /verify takes EMAIL_CODE, and supabase-sync signs
+      // the address in, making the account for a new one.
+      enableEmailCode() {
+        state.emailCodeSends = []
       },
       // A Render cold start from now (issue #389): the free instance sleeps
       // when idle and takes up to about 30 s to boot, and every call waits.

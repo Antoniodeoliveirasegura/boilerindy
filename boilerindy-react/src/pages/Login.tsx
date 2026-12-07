@@ -14,11 +14,13 @@ import {
   isPasskeyCancel,
   passkeyErrorMessage,
   passkeysEnabled,
+  sendEmailCode,
   sendPasswordResetEmail,
   signInWithEmail,
   signInWithGoogle,
   signInWithPasskey,
   supabase,
+  verifyEmailCode,
 } from '../lib/supabase'
 import { SERVER_WAKE_DETAIL, SERVER_WAKE_LEAD, useServerWarmup } from '../lib/serverWarmup'
 import BrandMark from '../components/BrandMark'
@@ -36,8 +38,20 @@ const asideFeatures = [
   ['lock', 'Sign-in handled by Supabase'],
 ]
 
-type PendingCode = { email: string; flow: 'signin' | 'signup' }
+// 'signin' and 'signup' are the API's second step after a password; 'code' is
+// a Supabase code asked for with no password (issue #638).
+type PendingCode = { email: string; flow: 'signin' | 'signup' | 'code' }
 type CodeState = 'entering' | 'verifying' | 'incorrect' | 'connection' | 'verified'
+
+const WRONG_EMAIL_CODE = 'That code is wrong or has expired. Check it, or send a new one.'
+
+/** A sentence for a Supabase emailed-code failure. */
+function emailCodeMessage(error: unknown, fallback: string) {
+  const code = (error as { code?: unknown } | null)?.code
+  if (code === 'otp_expired') return WRONG_EMAIL_CODE
+  if (code === 'over_email_send_rate_limit') return 'Too many codes for this email. Wait a minute, then send a new one.'
+  return error instanceof Error && error.message ? error.message : fallback
+}
 
 // The emailed code's length, set by the server (CODE_LENGTH in src/twoFactor.mjs).
 const CODE_LENGTH = 6
@@ -87,6 +101,7 @@ export default function Login() {
   const [submitting, setSubmitting] = useState(false)
   const [oauthSubmitting, setOauthSubmitting] = useState(false)
   const [passkeySubmitting, setPasskeySubmitting] = useState(false)
+  const [sendingCode, setSendingCode] = useState(false)
   // Seed banners from the redirect URL once at mount. These arrive via a CAS
   // redirect, so reading them in the initializer (instead of a setState-in-effect)
   // is both correct and avoids the cascading-render lint warning.
@@ -222,6 +237,30 @@ export default function Login() {
       }
     } finally {
       setPasskeySubmitting(false)
+    }
+  }
+
+  // Issue #638: a code to any address, with no password, as in the app.
+  // Supabase sends it and makes the account for a new address; Create account
+  // sends the name typed with it.
+  async function handleSendEmailCode() {
+    clearErrors()
+    const signup = tab === 'signup'
+    const nextErr: Record<string, string> = {}
+    if (signup && !name.trim()) nextErr.name = 'Please enter your name.'
+    if (!email.trim() || !email.includes('@')) nextErr.email = 'Please enter a valid email.'
+    if (Object.keys(nextErr).length > 0) {
+      showFieldErrors(nextErr)
+      return
+    }
+    setSendingCode(true)
+    try {
+      await sendEmailCode(email.trim(), signup ? name.trim() : undefined)
+      setPendingCode({ email: email.trim(), flow: 'code' })
+    } catch (error) {
+      setBanner(emailCodeMessage(error, 'Could not send a code. Please try again.'))
+    } finally {
+      setSendingCode(false)
     }
   }
 
@@ -419,6 +458,7 @@ export default function Login() {
     clearErrors()
     setCodeState('verifying')
     setCodeNote('Verifying…')
+    if (pendingCode.flow === 'code') return verifyEmailedCode(pendingCode.email, value)
     let data: SignInResponse
     try {
       data = (await authRequest('/api/auth/sign-in/verify', {
@@ -463,6 +503,53 @@ export default function Login() {
     finishSignIn(data.session ?? null, pendingCode.flow)
   }
 
+  // Issue #638: Supabase checks the code and hands this browser a session,
+  // which supabase-sync turns into the backend session, as a passkey's is. A
+  // code counts as both steps (amr otp), so no second code follows.
+  async function verifyEmailedCode(address: string, value: string) {
+    // Set first: Supabase's SIGNED_IN listener can sign the context in before
+    // verifyOtp resolves, and this flow picks the destination.
+    finishing.current = true
+    let signedIn: BackendSession | null
+    try {
+      await verifyEmailCode(address, value)
+      signedIn = await establishSession()
+    } catch (error) {
+      finishing.current = false
+      verifying.current = false
+      const status = (error as { status?: unknown } | null)?.status
+      if (typeof status === 'number' && status >= 400 && status < 500) {
+        setCodeState('incorrect')
+        setCodeNote(emailCodeMessage(error, WRONG_EMAIL_CODE))
+        codeInput.current?.focus()
+        codeInput.current?.select()
+      } else {
+        setCodeState('connection')
+        setCodeNote('Verification could not finish. Check your connection and try again.')
+        codeInput.current?.focus()
+      }
+      return
+    }
+    if (!signedIn) {
+      // The API refused the session (or did not answer), and the code is spent:
+      // drop the Supabase session so it cannot sign this browser in later.
+      finishing.current = false
+      verifying.current = false
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
+      setPendingCode(null)
+      setCode('')
+      setCodeState('entering')
+      setCodeNote('')
+      setBanner('Could not finish signing in. Send yourself a new code, or sign in with Google.')
+      focusField('email')
+      return
+    }
+    setCodeState('verified')
+    setCodeNote('Verified')
+    await new Promise((resolve) => setTimeout(resolve, VERIFIED_PAUSE_MS))
+    navigate(resolvePostLoginPath(search, signedIn.onboarding, signedIn.user), { replace: true })
+  }
+
   // The API flags `restart` when the pending sign-in is over (timed out, too
   // many codes, password changed): back to the password form, from verify or
   // from resend alike. The email stays for the retry; the password does not,
@@ -489,11 +576,12 @@ export default function Login() {
     clearErrors()
     setResending(true)
     try {
-      await authRequest('/api/auth/sign-in/resend', { method: 'POST' })
+      if (pendingCode?.flow === 'code') await sendEmailCode(pendingCode.email)
+      else await authRequest('/api/auth/sign-in/resend', { method: 'POST' })
       setSuccessBanner('A new code is on the way.')
     } catch (error) {
       closeCodeStepIfOver(error)
-      setBanner(error instanceof Error ? error.message : 'Could not send a new code.')
+      setBanner(emailCodeMessage(error, 'Could not send a new code.'))
     } finally {
       setResending(false)
     }
@@ -705,16 +793,19 @@ export default function Login() {
                 // form's nodes, which skipped the code field's autoFocus.
                 <form key="code" onSubmit={handleCodeSubmit} className="space-y-5">
                   {/* Above the row, not under it: the code sends itself on the
-                      last digit, and this goes out with it. */}
-                  <label className="mx-auto flex w-fit cursor-pointer select-none items-start gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={trustDevice}
-                      onChange={(e) => setTrustDevice(e.target.checked)}
-                      className="mt-px h-[18px] w-[18px] shrink-0 accent-[var(--color-txt-0)]"
-                    />
-                    <span className="text-[13.5px] leading-snug text-[var(--color-txt-1)]">Trust this device for 30 days (only on your own device)</span>
-                  </label>
+                      last digit, and this goes out with it. An emailed code
+                      with no password has no second step to skip. */}
+                  {pendingCode.flow !== 'code' && (
+                    <label className="mx-auto flex w-fit cursor-pointer select-none items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={trustDevice}
+                        onChange={(e) => setTrustDevice(e.target.checked)}
+                        className="mt-px h-[18px] w-[18px] shrink-0 accent-[var(--color-txt-0)]"
+                      />
+                      <span className="text-[13.5px] leading-snug text-[var(--color-txt-1)]">Trust this device for 30 days (only on your own device)</span>
+                    </label>
+                  )}
 
                   {codeState === 'verified' ? (
                     <div className="flex h-14 items-center justify-center gap-2.5 font-display text-[17px] font-bold text-[var(--color-success)] animate-[motion-rise_var(--motion-base)_var(--ease-out-expo)_backwards]">
@@ -902,11 +993,22 @@ export default function Login() {
 
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || sendingCode}
                   className="btn btn-primary min-h-11 w-full"
                 >
                   <Icon name={isSignup ? 'sparkles' : 'mail'} size={16} />
                   {submitting ? 'Please wait…' : isSignup ? 'Create account' : 'Sign in'}
+                </button>
+
+                {/* Issue #638: no password needed. A new address gets a new account. */}
+                <button
+                  type="button"
+                  onClick={handleSendEmailCode}
+                  disabled={submitting || sendingCode}
+                  className="btn btn-secondary min-h-11 w-full"
+                >
+                  <Icon name="send" size={16} />
+                  {sendingCode ? 'Sending a code…' : 'Email me a code instead'}
                 </button>
 
                 {/* The form shows before the server has woken (issue #389), so on

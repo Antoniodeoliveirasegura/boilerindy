@@ -88,6 +88,25 @@ export const signInWithEmail = async (email: string, password: string) => {
   return data
 }
 
+// ── Emailed code (issue #638, docs/email-code-sign-in.md) ────────────────────
+// The app's way in: a 6-digit code to any address, which signs in or makes the
+// account. Supabase sends it, so its Magic Link and Confirm signup templates
+// must carry {{ .Token }}. A name is kept only for a new account.
+
+export const sendEmailCode = async (email: string, fullName?: string) => {
+  const { error } = await supabase.auth.signInWithOtp({
+    email,
+    options: { shouldCreateUser: true, emailRedirectTo: redirectTo(), ...(fullName ? { data: { full_name: fullName } } : {}) },
+  })
+  if (error) throw error
+}
+
+export const verifyEmailCode = async (email: string, token: string) => {
+  const { data, error } = await supabase.auth.verifyOtp({ email, token, type: 'email' })
+  if (error) throw error
+  return data
+}
+
 // ── Passkeys (issue #446, docs/passkeys.md) ──────────────────────────────────
 // Supabase Auth runs the WebAuthn ceremony. Its docs still call passkeys
 // experimental, so the UI stays off unless the build sets VITE_PASSKEYS. The
