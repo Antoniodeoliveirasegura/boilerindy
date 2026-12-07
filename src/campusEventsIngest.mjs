@@ -242,10 +242,14 @@ export function inIcsWindow(raw, source, now) {
 /**
  * Campus Bord's own "load more" request, which its page sends as a POST: its
  * approved events not over yet, soonest first, starting after 0 (so any
- * start), PAGE_SIZE of them after the first `index * PAGE_SIZE`.
+ * start), PAGE_SIZE of them after the first `index * PAGE_SIZE`. With
+ * CAMPUS_BORD_KEY set it carries `?key=`, the key its owner gave us on
+ * 2026-12-07 so their Cloudflare rule lets our server through.
  */
-export function campusBordPageUrl(source, index = 0) {
-  return new URL(`/api/event/get/0/${PAGE_SIZE}/${index * PAGE_SIZE}`, source.origin).toString()
+export function campusBordPageUrl(source, index = 0, key = process.env.CAMPUS_BORD_KEY) {
+  const url = new URL(`/api/event/get/0/${PAGE_SIZE}/${index * PAGE_SIZE}`, source.origin)
+  if (key) url.searchParams.set('key', key)
+  return url.toString()
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -354,6 +358,8 @@ const PLATFORMS = {
   // asks for more, which MAX_PAGES.campusbord turns into an incomplete read.
   campusbord: {
     method: 'POST',
+    // A browser's user agent with the key, as its owner asked on 2026-12-07.
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
     url: (source, index) => campusBordPageUrl(source, index),
     read: (body, index, source, now) => {
       const items = campusBordListings(body, now)
@@ -379,7 +385,7 @@ export async function fetchSourceListings(
     if (index > 0) await sleep(pageDelayMs)
     const url = platform.url(source, index, now)
     let body
-    const init = { method: platform.method || 'GET', headers: { accept: platform.accept || 'application/json', 'user-agent': USER_AGENT } }
+    const init = { method: platform.method || 'GET', headers: { accept: platform.accept || 'application/json', 'user-agent': platform.userAgent || USER_AGENT } }
     try {
       body = await retryOnceIfTransient(
         `[campus-events] ${source.key} page ${index + 1}`,
