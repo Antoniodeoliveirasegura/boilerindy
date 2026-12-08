@@ -19,6 +19,8 @@ import SkipLink from '../components/SkipLink'
 // reads a report and how long each is kept. The database facts it states are
 // pinned by test/reportsPrivacy.test.mjs and listed in docs/moderation.md
 // ("What the Privacy page says"), so change them together.
+// "Children" describes the app's age range check (boilerindy-app, docs/AGE-ASSURANCE.md and
+// src/lib/age-gate.ts): it asks iOS only where the law requires it and keeps nothing.
 
 // Reading column type: Jakarta section heads over 15px/1.6 prose.
 const SECTION_TITLE = 'text-[18px] leading-[1.3] text-[var(--color-txt-0)]'
@@ -221,7 +223,10 @@ data, we will tell you by email.`,
     title: 'Children',
     body: `BoilerIndy is for university students and is not directed to children. You must be 13 or
 older to use it. We do not knowingly collect information from children under 13; if you think a
-child under 13 has made an account, email privacy@boilerindy.app and we will delete it.`,
+child under 13 has made an account, email privacy@boilerindy.app and we will delete it. On iPhone,
+where the law requires it, the app asks iOS for the age range your Apple Account shares (such as 13
+to 15, or 18 and over) and does not open for someone under 13. That age range stays on your phone:
+we do not store it or send it to our servers.`,
   },
   {
     title: 'Your choices',
@@ -278,7 +283,7 @@ export default function Privacy() {
             <div>
               <h1 className="page-title">Privacy policy</h1>
               <p className="page-sub">
-                Last updated December 6, 2026. The short version: your data stays in our own database, we
+                Last updated December 8, 2026. The short version: your data stays in our own database, we
                 use no advertising trackers, we never store your Purdue password, and you can opt out of
                 analytics or delete your account anytime.
               </p>
