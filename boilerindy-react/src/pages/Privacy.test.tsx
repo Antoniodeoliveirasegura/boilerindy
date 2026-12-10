@@ -219,6 +219,14 @@ describe('Privacy against what the app does (issue #526)', () => {
     expect(children).toContain('privacy@boilerindy.app')
   })
 
+  test('says the app asks iOS for an age range only where the law requires it, and keeps nothing', () => {
+    renderAt('/privacy')
+    const children = body('Children')
+    expect(children).toMatch(/where the law requires it, the app asks iOS for the age range/)
+    expect(children).toMatch(/does not open for someone under 13/)
+    expect(children).toMatch(/we do not store it or send it to our servers/)
+  })
+
   test('says who runs BoilerIndy and that one policy covers the website and the app', () => {
     renderAt('/privacy')
     const who = body('Who we are')

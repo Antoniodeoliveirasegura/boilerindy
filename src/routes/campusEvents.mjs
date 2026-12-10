@@ -29,11 +29,16 @@ import { CAMPUS_BORD_READ_AT, enabledEngageSources } from '../sharedEvents.mjs'
 // (and with CAMPUS_EVENTS_LIBRARY on the Central Library's), which the
 // free-food read then lists, and with CAMPUS_EVENTS_CAMPUS_BORD on Campus
 // Bord's events, read once a day: by the in-process timer at 11:15, or by an
-// admin's hand (GET and POST /api/admin/campus-bord). See
+// admin's hand (GET and POST /api/admin/campus-bord), or with
+// CAMPUS_BORD_RELAY_SECRET set by a GitHub workflow that relays the board's
+// answer (GET and POST /api/internal/campus-events/campus-bord), since
+// Cloudflare challenges this server's request to the board. See
 // docs/campus-events-ingest.md and, for the read, docs/campus-events-feed.md.
 
 const ROUTE = 'POST /api/internal/campus-events/ingest'
 const ADMIN_READ_ROUTE = 'POST /api/admin/campus-bord/read'
+const RELAY_ROUTE = 'POST /api/internal/campus-events/campus-bord'
+const RELAYED = 'Campus Bord is read from GitHub, as Cloudflare blocks this server: run the "Campus Bord read" workflow in GitHub Actions instead.'
 const READ_AT_TEXT = `${CAMPUS_BORD_READ_AT.hour}:${String(CAMPUS_BORD_READ_AT.minute).padStart(2, '0')}`
 const CAMPUS_BORD_DB_ERROR = { ...DB_FEATURES.campus_events, fallback: "Could not check Campus Bord's read. Please try again." }
 
@@ -177,6 +182,10 @@ function captureAnswer(respond) {
  *   once a day, by `router.readCampusBord` alone (off by default)
  * @param {boolean} [deps.campusBordTimer]       SCHEDULED_JOBS_IN_PROCESS: the in-process timer reads
  *   Campus Bord daily; without it only an admin's hand does
+ * @param {string}   [deps.CAMPUS_BORD_RELAY_SECRET] the bearer token of .github/workflows/campus-bord-read.yml,
+ *   which reads the board and relays its answer; set, it mounts the relay routes, the card counts the
+ *   workflow as the daily read, and Read now points to it. Empty leaves the routes to the 404
+ * @param {Function} [deps.campusBordRelaySecretMatches] checks an Authorization header against it
  * @param {Function} [deps.requireAuth]          with requireAdmin and adminWriteRateLimit, mounts the admin's
  *   Campus Bord routes: GET /api/admin/campus-bord and POST /api/admin/campus-bord/read
  * @param {Function} [deps.requireAdmin]
@@ -197,6 +206,8 @@ export function createCampusEventsRouter({
   libraryEnabled = false,
   campusBordEnabled = false,
   campusBordTimer = false,
+  CAMPUS_BORD_RELAY_SECRET = '',
+  campusBordRelaySecretMatches = () => false,
   classify = null,
   ingestOptions = {},
   requireAuth,
@@ -216,7 +227,7 @@ export function createCampusEventsRouter({
   let ingestInFlight = false
   // This process's last read of Campus Bord: { at, ok, listings, merged, rows, error }.
   let lastCampusBordRead = null
-  async function runIngest({ source = ROUTE, dryRun = false, campusBord = false } = {}) {
+  async function runIngest({ source = ROUTE, dryRun = false, campusBord = false, campusBordBody } = {}) {
     if (ingestInFlight) {
       return { status: 409, body: { error: { message: 'A campus events ingest is already running.', status: 409 } } }
     }
@@ -228,7 +239,7 @@ export function createCampusEventsRouter({
         const { directory } = await clubDirectoryCache.get()
         if (directory?.ok) clubs = directory.clubs
       }
-      const summary = await runCampusEventsIngest({ ...ingestOptions, client: supabase, dryRun, engageEnabled, downtownEnabled, libraryEnabled, campusBordEnabled: campusBordEnabled && campusBord, clubs, classify })
+      const summary = await runCampusEventsIngest({ ...ingestOptions, client: supabase, dryRun, engageEnabled, downtownEnabled, libraryEnabled, campusBordEnabled: campusBordEnabled && campusBord, campusBordBody, clubs, classify })
       // A downtown source left out before README step 49 reads as skipped
       // (its own warning says why), and one that failed says why.
       const brief = summary.sources
@@ -299,7 +310,7 @@ export function createCampusEventsRouter({
     if (!campusBordEnabled) blocked = 'Campus Bord is switched off on the server (CAMPUS_EVENTS_CAMPUS_BORD).'
     else if (!opened) blocked = `Campus Bord approves the day's events by 11:00, so its read opens at ${READ_AT_TEXT} in Indianapolis.`
     else if (readTodayAt) blocked = 'Campus Bord was already read today. It is read once a day.'
-    const scheduled = campusBordEnabled && campusBordTimer
+    const scheduled = campusBordEnabled && (campusBordTimer || Boolean(CAMPUS_BORD_RELAY_SECRET))
     return {
       enabled: campusBordEnabled,
       scheduled,
@@ -314,29 +325,38 @@ export function createCampusEventsRouter({
 
   // Checked and read under one flag, so two calls at once cannot both find the
   // day unread. `at` is the timer's slot, as a timer may fire a moment early.
+  // `body` is the board's answer as the GitHub workflow relayed it.
   let campusBordReading = false
-  async function readCampusBord({ source = ADMIN_READ_ROUTE, at = 0 } = {}) {
+  async function readCampusBord({ source = ADMIN_READ_ROUTE, at = 0, body } = {}) {
     if (campusBordReading) return { status: 409, body: { error: { message: 'Campus Bord is being read right now.', status: 409 } } }
     campusBordReading = true
     try {
       const { blocked } = await campusBordStatus(Math.max(clock().getTime(), at))
       if (blocked) return { status: 409, body: { error: { message: blocked, status: 409 } } }
-      return await runIngest({ source, campusBord: true })
+      return await runIngest({ source, campusBord: true, campusBordBody: body })
     } finally {
       campusBordReading = false
     }
   }
 
+  // With the relay on, this server's own read gets Cloudflare's challenge, so
+  // the card's Read now points to the workflow instead.
+  const forAdmin = (status) => (CAMPUS_BORD_RELAY_SECRET && !status.blocked ? { ...status, canRead: false, blocked: RELAYED } : status)
+
   if (requireAuth) {
     router.get('/api/admin/campus-bord', requireAuth, requireAdmin, async (_req, res) => {
       try {
-        res.json({ campusBord: await campusBordStatus() })
+        res.json({ campusBord: forAdmin(await campusBordStatus()) })
       } catch (error) {
         respondDbError(res, error, CAMPUS_BORD_DB_ERROR)
       }
     })
     router.post('/api/admin/campus-bord/read', adminWriteRateLimit, requireAuth, requireAdmin, async (_req, res) => {
       try {
+        if (CAMPUS_BORD_RELAY_SECRET) {
+          const { blocked } = forAdmin(await campusBordStatus())
+          return res.status(409).json({ error: { message: blocked, status: 409 } })
+        }
         const { status, body } = await readCampusBord()
         if (status !== 200) return res.status(status).json(body)
         res.json({ campusBord: await campusBordStatus() })
@@ -345,6 +365,34 @@ export function createCampusEventsRouter({
       }
     })
   }
+
+  // The GitHub workflow's relay (.github/workflows/campus-bord-read.yml): GET
+  // answers the card's status, so the workflow reads the board only while
+  // today's read is open, and POST hands in the board's answer, which takes
+  // the same once-a-day check and run as any other read.
+  function relayAllowed(req, res, next) {
+    if (!CAMPUS_BORD_RELAY_SECRET) return next('route')
+    if (!campusBordRelaySecretMatches(req.get('authorization'))) {
+      return res.status(401).json({ error: { message: 'Invalid relay secret.', status: 401 } })
+    }
+    next()
+  }
+  router.get('/api/internal/campus-events/campus-bord', relayAllowed, async (_req, res) => {
+    try {
+      res.json({ campusBord: await campusBordStatus() })
+    } catch (error) {
+      respondDbError(res, error, CAMPUS_BORD_DB_ERROR)
+    }
+  })
+  router.post('/api/internal/campus-events/campus-bord', relayAllowed, async (req, res) => {
+    try {
+      // Never undefined: that would have this server fetch the board itself.
+      const { status, body } = await readCampusBord({ source: RELAY_ROUTE, body: req.body ?? null })
+      res.status(status).json(body)
+    } catch (error) {
+      respondDbError(res, error, CAMPUS_BORD_DB_ERROR)
+    }
+  })
 
   // The runners, for server.mjs to put on timers with SCHEDULED_JOBS_IN_PROCESS
   // on (startScheduledJobs in src/scheduledJobs.mjs) instead of waiting for

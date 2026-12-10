@@ -349,7 +349,10 @@ source keeps:
   and two reads at once cannot both pass. The 6-hourly runs, the cron route
   and dry runs never ask for the board: they neither fetch it nor name it in
   their summary, and leave its rows as they are. Without the in-process timer,
-  only an admin's hand reads it.
+  only an admin's hand reads it. Since Cloudflare challenges the read from
+  Render, a GitHub workflow makes it instead
+  ([Reading Campus Bord from GitHub](#reading-campus-bord-from-github)), under
+  the same rule.
 - **Credit and a link.** Every row reads "via Campus Bord" and links to its
   page on the board, `https://campusbord.com/event/<id>`, and `/events` points
   clubs to the board's submit page while its rows are listed
@@ -390,25 +393,63 @@ the source.
   the rows under the Purdue pill, since the board lists Purdue's clubs so far;
   the iOS app lists them under All.
 
+### Reading Campus Bord from GitHub
+
+Cloudflare answers every read of the board from Render with its "Just a
+moment..." challenge (403), with the key its owner gave us (`?key=` and a
+browser's user agent, as the owner asked on 2026-12-07) or without it. On 2026-12-10
+the same request got the challenge from our AWS box and from a Vercel Function
+as well, and the board's JSON from four GitHub runners on four different IPs.
+So `.github/workflows/campus-bord-read.yml` reads it, at 16:20 UTC every day
+(11:20 in Indianapolis in winter, 12:20 in summer), or by hand with "Run
+workflow":
+
+1. `GET /api/internal/campus-events/campus-bord` answers the card's status;
+   unless `canRead` is true (before 11:15, or a read already done that day) the
+   run stops there with a notice, never asking the board.
+2. One `POST` to the board, the same request `campusBordPageUrl` builds, with
+   `CAMPUS_BORD_KEY` when the repo has it. No retry.
+3. `POST /api/internal/campus-events/campus-bord` with the board's answer as
+   the body: the same once-a-day check and full run as any other read
+   (`readCampusBord`), which reads the answer in place of fetching the board
+   (`relayedCampusBordListings`). A body that is not the board's JSON fails the
+   source; the server never fetches the board itself on this route.
+
+Both routes take `CAMPUS_BORD_RELAY_SECRET` as a bearer token, and without it
+set they answer the 404. With it set, the in-process timer leaves the board
+alone, the admin card counts the workflow as the daily read, and Read now
+points to the workflow. A failed run (the board's challenge, or the API refusing
+the answer) fails the workflow, which GitHub emails about. GitHub runs
+scheduled workflows from `main` only and may delay them by hours; the terms ask
+only for after 11:00.
+
 ### Turning Campus Bord on (owner)
 
-1. Set `CAMPUS_EVENTS_CAMPUS_BORD=on` and `CAMPUS_BORD_KEY` (the key the
-   board's owner gave us, kept out of the repo) on Render and redeploy ("Save
-   and deploy", or Manual Deploy > Deploy latest commit: a restart alone keeps
-   the old settings). The read sends the key as `?key=` with a browser's user
-   agent, as the owner asked on 2026-12-07; without it Cloudflare answers
-   Render's read with its "Just a moment..." page (403). With `SCHEDULED_JOBS_IN_PROCESS` on, the boot line
-   `[scheduled-jobs] ...` ends with "Campus Bord's daily read at 11:15 in
-   Indianapolis, next HH:MM UTC".
-2. Wait for 11:15 in Indianapolis, or after it press Read now on the admin
-   overview's Campus Bord card. The read's log line ends with
-   `campus_bord=<rows>`, the card says what it found, and `/events` lists the
-   rows as "via Campus Bord" under Purdue, with the line pointing clubs to the
-   board.
+1. Make a secret with `openssl rand -hex 32`. On Render set
+   `CAMPUS_EVENTS_CAMPUS_BORD=on` and `CAMPUS_BORD_RELAY_SECRET=<it>` and
+   redeploy ("Save and deploy", or Manual Deploy > Deploy latest commit: a
+   restart alone keeps the old settings). `CAMPUS_BORD_KEY` is no longer read
+   there and can go.
+2. Give the workflow the same secret and the board's key as repo secrets
+   (Settings > Secrets and variables > Actions, or `gh secret set
+   CAMPUS_BORD_RELAY_SECRET` and `gh secret set CAMPUS_BORD_KEY`, each asking
+   for its value).
+3. Once the workflow is on `main`, wait for 16:20 UTC, or after 11:15 in
+   Indianapolis run it from Actions > Campus Bord read > Run workflow. Its log
+   prints Campus Bord's line of the run, Render's log line ends with
+   `campus_bord=<rows>`, the admin card says what it found, and `/events` lists
+   the rows as "via Campus Bord" under Purdue, with the line pointing clubs to
+   the board.
 
-Back to `off`, the fetch stops and the rows age out of every read within 26
-hours; `delete from campus_events where source_key = 'campus_bord';` removes
-them at once. If the board's owner asks us to stop, do both.
+Without the relay secret, the server reads the board itself, by the in-process
+timer at 11:15 (`SCHEDULED_JOBS_IN_PROCESS`, whose boot line `[scheduled-jobs]
+...` then ends with "Campus Bord's daily read at 11:15 in Indianapolis, next
+HH:MM UTC") or by Read now; that works only once Cloudflare lets Render through.
+
+Back to `off`, the reads stop (the workflow's runs then stop at the status
+check) and the rows age out of every read within 26 hours; `delete from
+campus_events where source_key = 'campus_bord';` removes them at once. If the
+board's owner asks us to stop, do both, and disable the workflow.
 
 ## Downtown events
 

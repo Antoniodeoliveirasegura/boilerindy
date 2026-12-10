@@ -20,7 +20,7 @@ and with `CAMPUS_EVENTS_CAMPUS_BORD` on, Campus Bord's one read a day
 | Calendar re-sync | `boilerindy-source-resync` (32), job 3 in production | minute 17 of every hour (`17 * * * *`) | `POST /api/internal/sources/resync` |
 | Campus events ingest | `boilerindy-campus-events-ingest` (44), job 4 in production | 00:41, 06:41, 12:41 and 18:41 (`41 */6 * * *`) | `POST /api/internal/campus-events/ingest` |
 | Supabase keep-alive | none | 05:23, 11:23, 17:23 and 23:23 (`23 5,11,17,23 * * *`) | none: one Supabase Auth read, `auth.admin.listUsers` |
-| Campus Bord's daily read, with `CAMPUS_EVENTS_CAMPUS_BORD` on | none | 11:15 in Indianapolis: 16:15 in winter, 15:15 in summer | none: `router.readCampusBord`, which admins also reach from `POST /api/admin/campus-bord/read` |
+| Campus Bord's daily read, with `CAMPUS_EVENTS_CAMPUS_BORD` on and no `CAMPUS_BORD_RELAY_SECRET` | none | 11:15 in Indianapolis: 16:15 in winter, 15:15 in summer | none: `router.readCampusBord`, which admins also reach from `POST /api/admin/campus-bord/read` |
 
 With the switch on, the server starts them once it is listening
 (`startScheduledJobs` in `src/scheduledJobs.mjs`, on the runners
@@ -136,7 +136,10 @@ with Campus Bord in it at 11:15 on the campus clock, through the same lock as
 the 6-hourly runs, which never read the board. Its slot follows the campus
 clock across the clock changes (`nextCampusClockTime` in
 `src/campusEventsIngest.mjs`), so it is 16:15 UTC in winter and 15:15 in
-summer.
+summer. Cloudflare challenges that read from Render, so with
+`CAMPUS_BORD_RELAY_SECRET` set the timer does not start, and a GitHub workflow
+reads the board and relays its answer instead
+([campus-events-ingest.md](campus-events-ingest.md#reading-campus-bord-from-github)).
 
 The router decides whether the read runs (`readCampusBord` in
 `src/routes/campusEvents.mjs`): not before 11:15, and not once a read has

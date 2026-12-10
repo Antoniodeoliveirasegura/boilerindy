@@ -411,6 +411,20 @@ export async function fetchSourceListings(
   return { listings, pages, complete: false, error: `${source.key} has more than ${maxPages} page${maxPages === 1 ? '' : 's'}` }
 }
 
+/**
+ * Campus Bord's answer as a GitHub runner read it, in fetchSourceListings'
+ * shape: Cloudflare challenges this server's request to the board and not
+ * theirs, so .github/workflows/campus-bord-read.yml makes the one request and
+ * relays the answer (POST /api/internal/campus-events/campus-bord). One page,
+ * as MAX_PAGES.campusbord allows.
+ */
+export function relayedCampusBordListings(body, source, now = new Date()) {
+  const page = PLATFORMS.campusbord.read(body, 0, source, now)
+  if (!page) return { listings: [], pages: 0, complete: false, error: `${source.key} answered something other than its JSON on page 1` }
+  const more = page.more && page.items.length > 0
+  return { listings: page.items, pages: 1, complete: !more, error: more ? `${source.key} has more than 1 page` : null }
+}
+
 // ── Writes ──────────────────────────────────────────────────────────────────
 
 const withoutOrganizationKey = (rows) => rows.map(({ organization_key: _organizationKey, ...row }) => row)
@@ -551,7 +565,9 @@ async function leaveOutDowntownWithoutStep49(client, rows, { summary, fetched, r
  * `campusBordEnabled` adds Campus Bord to this run. Its owner asked for one
  * read a day, so the router asks for it only then (readCampusBord in
  * src/routes/campusEvents.mjs). Any other run neither fetches it nor names it
- * in its summary, and leaves its rows as they are.
+ * in its summary, and leaves its rows as they are. With `campusBordBody`, the
+ * board's answer as a GitHub runner relayed it, such a run reads that instead
+ * of fetching the board (relayedCampusBordListings).
  */
 export async function runCampusEventsIngest({
   client,
@@ -560,6 +576,7 @@ export async function runCampusEventsIngest({
   downtownEnabled = false,
   libraryEnabled = false,
   campusBordEnabled = false,
+  campusBordBody,
   clubs = [],
   classify = null,
   fetchImpl = globalThis.fetch,
@@ -583,7 +600,12 @@ export async function runCampusEventsIngest({
   for (const source of SOURCES) {
     if (source.engage && !engage.has(source.key)) continue
     if (!switchedOn(source)) continue
-    fetched.set(source.key, await fetchSourceListings(source, { fetchImpl, now, sleep, pageDelayMs, log }))
+    fetched.set(
+      source.key,
+      source.campusBord && campusBordBody !== undefined
+        ? relayedCampusBordListings(campusBordBody, source, now)
+        : await fetchSourceListings(source, { fetchImpl, now, sleep, pageDelayMs, log }),
+    )
   }
   const plan = planCampusEvents(
     Object.fromEntries([...fetched].map(([key, result]) => [key, result.listings])),

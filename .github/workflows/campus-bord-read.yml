@@ -1,0 +1,91 @@
+name: Campus Bord read
+
+# Campus Bord's one read a day (issue #30), made from GitHub's runners and
+# relayed to the API. Cloudflare answers every request from Render's shared IPs
+# with its "Just a moment..." challenge (403), with the key its owner gave us or
+# without it, and so it did from our AWS box and from a Vercel Function, while
+# on 2026-12-10 four runs from four GitHub runner IPs all got the board's JSON.
+# So this workflow asks the API whether today's read is open, reads the board
+# once, and posts the answer to /api/internal/campus-events/campus-bord, which
+# plans and writes the rows like the server's own read
+# (src/routes/campusEvents.mjs). docs/campus-events-ingest.md has the setup.
+#
+# Caveats worth knowing:
+# - Scheduled workflows only run from the DEFAULT branch (main), so this file is
+#   inert until the next develop -> main release; "Run workflow"
+#   (workflow_dispatch) starts a read by hand once it is there.
+# - 16:20 UTC is 11:20 in Indianapolis in winter and 12:20 in summer. GitHub
+#   delays scheduled runs, by hours at worst (docs/keep-warm.md), which the
+#   board's terms allow: they ask only for after 11:00. The API refuses a read
+#   before 11:15 or a second one the same day, and the workflow asks first, so
+#   a run by hand on a day already read never reaches the board.
+# - The board is asked once, with no retry, as its owner asked for one read a
+#   day. A failed run (the board's challenge, or the API refusing the answer)
+#   emails whoever last changed the cron line below.
+# - Needs the repo secret CAMPUS_BORD_RELAY_SECRET, the same value as on Render;
+#   without it the run does nothing. CAMPUS_BORD_KEY, the board owner's key, is
+#   sent when set. Override the API without editing this file with a repo
+#   variable CAMPUS_BORD_API_URL.
+
+on:
+  schedule:
+    - cron: '20 16 * * *' # once a day, after the board's 11:15 read time in Indianapolis
+  workflow_dispatch: {}
+
+concurrency:
+  group: campus-bord-read
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read Campus Bord and relay it to the API
+        env:
+          API_URL: ${{ vars.CAMPUS_BORD_API_URL || 'https://boilerindy-api.onrender.com' }}
+          RELAY_SECRET: ${{ secrets.CAMPUS_BORD_RELAY_SECRET }}
+          CAMPUS_BORD_KEY: ${{ secrets.CAMPUS_BORD_KEY }}
+        run: |
+          if [ -z "$RELAY_SECRET" ]; then
+            echo "::notice::No CAMPUS_BORD_RELAY_SECRET secret, so nothing to do."
+            exit 0
+          fi
+          relay="$API_URL/api/internal/campus-events/campus-bord"
+
+          # Is today's read open? The retries ride out a Render cold start.
+          curl -fsS --retry 5 --retry-all-errors --retry-delay 10 --max-time 100 \
+            -H "authorization: Bearer $RELAY_SECRET" -o status.json "$relay"
+          if [ "$(jq -r .campusBord.canRead status.json)" != true ]; then
+            echo "::notice::Not reading Campus Bord: $(jq -r '.campusBord.blocked // "the API said no"' status.json)"
+            exit 0
+          fi
+
+          # The board's own "load more" POST, as campusBordPageUrl and the
+          # campusbord platform in src/campusEventsIngest.mjs send it.
+          board="https://campusbord.com/api/event/get/0/100/0"
+          if [ -n "$CAMPUS_BORD_KEY" ]; then board="$board?key=$CAMPUS_BORD_KEY"; fi
+          code=$(curl -sS --max-time 30 -X POST -o board.json -w '%{http_code}' \
+            -H 'accept: application/json' -H 'content-length: 0' \
+            -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36' \
+            "$board") || code=000
+          if [ "$code" != 200 ]; then
+            echo "::error::Campus Bord answered HTTP $code: $(head -c 200 board.json 2>/dev/null)"
+            exit 1
+          fi
+
+          # The run reads every other source too, about 20 s.
+          code=$(curl -sS --max-time 180 -X POST -o run.json -w '%{http_code}' \
+            -H "authorization: Bearer $RELAY_SECRET" -H 'content-type: application/json' \
+            --data-binary @board.json "$relay") || code=000
+          if [ "$code" != 200 ]; then
+            echo "::error::The API answered HTTP $code: $(head -c 300 run.json 2>/dev/null)"
+            exit 1
+          fi
+          jq -c '.sources[] | select(.key == "campus_bord")' run.json
+          if [ "$(jq -r '.sources[] | select(.key == "campus_bord") | .ok' run.json)" != true ]; then
+            echo "::error::The API could not use Campus Bord's answer; the line above says why."
+            exit 1
+          fi
