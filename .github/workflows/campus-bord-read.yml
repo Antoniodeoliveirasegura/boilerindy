@@ -16,9 +16,12 @@ name: Campus Bord read
 #   (workflow_dispatch) starts a read by hand once it is there.
 # - 16:20 UTC is 11:20 in Indianapolis in winter and 12:20 in summer. GitHub
 #   delays scheduled runs, by hours at worst (docs/keep-warm.md), which the
-#   board's terms allow: they ask only for after 11:00. The API refuses a read
-#   before 11:15 or a second one the same day, and the workflow asks first, so
-#   a run by hand on a day already read never reaches the board.
+#   board's terms allow: they ask only for after 11:00. The API refuses a
+#   scheduled read before 11:15 or a second one the same day, and the workflow
+#   asks first, so such a run never reaches the board.
+# - "Run workflow" by hand forces a read (?force=1), whatever the hour and
+#   however many reads that day, as long as Campus Bord is switched on. One
+#   forced before 11:15 leaves the day's scheduled read to come.
 # - The board is asked once, with no retry, as its owner asked for one read a
 #   day. A failed run (the board's challenge, or the API refusing the answer)
 #   emails whoever last changed the cron line below.
@@ -55,10 +58,18 @@ jobs:
           fi
           relay="$API_URL/api/internal/campus-events/campus-bord"
 
+          # A run by hand forces the read; the schedule waits for the day's.
+          force=
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then force=1; fi
+
           # Is today's read open? The retries ride out a Render cold start.
           curl -fsS --retry 5 --retry-all-errors --retry-delay 10 --max-time 100 \
             -H "authorization: Bearer $RELAY_SECRET" -o status.json "$relay"
-          if [ "$(jq -r .campusBord.canRead status.json)" != true ]; then
+          if [ "$(jq -r .campusBord.enabled status.json)" != true ]; then
+            echo "::notice::Not reading Campus Bord: $(jq -r .campusBord.blocked status.json)"
+            exit 0
+          fi
+          if [ -z "$force" ] && [ "$(jq -r .campusBord.canRead status.json)" != true ]; then
             echo "::notice::Not reading Campus Bord: $(jq -r '.campusBord.blocked // "the API said no"' status.json)"
             exit 0
           fi
@@ -79,7 +90,7 @@ jobs:
           # The run reads every other source too, about 20 s.
           code=$(curl -sS --max-time 180 -X POST -o run.json -w '%{http_code}' \
             -H "authorization: Bearer $RELAY_SECRET" -H 'content-type: application/json' \
-            --data-binary @board.json "$relay") || code=000
+            --data-binary @board.json "$relay${force:+?force=1}") || code=000
           if [ "$code" != 200 ]; then
             echo "::error::The API answered HTTP $code: $(head -c 300 run.json 2>/dev/null)"
             exit 1
