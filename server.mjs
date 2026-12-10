@@ -290,14 +290,22 @@ const onboardingSummaryCache = createOnboardingSummaryCache()
 // (src/routes/campusEvents.mjs). Blank leaves all three to the JSON 404. Read
 // here, above every mount, because each router is handed it where it mounts.
 const PUSH_CRON_SECRET = String(process.env.PUSH_CRON_SECRET || '').trim()
+// The bearer token of the GitHub workflow that reads Campus Bord and relays its
+// answer (.github/workflows/campus-bord-read.yml). Blank leaves its routes to the 404.
+const CAMPUS_BORD_RELAY_SECRET = String(process.env.CAMPUS_BORD_RELAY_SECRET || '').trim()
 
-function pushCronSecretMatches(header) {
-  if (!PUSH_CRON_SECRET) return false
+// An Authorization header against a bearer secret, in constant time; a blank secret matches nothing.
+function bearerSecretMatches(secret, header) {
+  if (!secret) return false
   const token = String(header || '').replace(/^Bearer\s+/i, '').trim()
   if (!token) return false
   const given = crypto.createHash('sha256').update(token).digest()
-  const expected = crypto.createHash('sha256').update(PUSH_CRON_SECRET).digest()
+  const expected = crypto.createHash('sha256').update(secret).digest()
   return crypto.timingSafeEqual(given, expected)
+}
+
+function pushCronSecretMatches(header) {
+  return bearerSecretMatches(PUSH_CRON_SECRET, header)
 }
 
 // ── Abuse protection (issue #22) ────────────────────────────────────────────
@@ -824,7 +832,9 @@ app.use(sourcesRouter)
 // CAMPUS_EVENTS_CAMPUS_BORD (off by default) adds Campus Bord's events, read
 // once a day at 11:15 in Indianapolis, as its owner asked: by the in-process
 // timer, or by an admin's hand from the admin overview (GET and POST
-// /api/admin/campus-bord).
+// /api/admin/campus-bord). With CAMPUS_BORD_RELAY_SECRET set, a GitHub workflow
+// reads it instead and relays the answer, as Cloudflare challenges this
+// server's request: the timer then leaves the board alone.
 // CAMPUS_EVENTS_CLASSIFY (off by default; `shadow` stores the verdicts without
 // using them) with TYPESAFE_API_KEY asks Jev about each new or edited listing
 // (src/campusEventsClassify.mjs). The router also carries the ingest as
@@ -832,7 +842,7 @@ app.use(sourcesRouter)
 // campusEventsRouter.readCampusBord, which the listen callback below puts on
 // timers with SCHEDULED_JOBS_IN_PROCESS on.
 const classifyCampusEvents = createCampusEventsClassifier({ apiKey: process.env.TYPESAFE_API_KEY, setting: process.env.CAMPUS_EVENTS_CLASSIFY })
-const campusEventsRouter = createCampusEventsRouter({ supabase, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, clubDirectoryCache, engageEnabled: engageSourcesFromSetting(process.env.CAMPUS_EVENTS_ENGAGE), downtownEnabled: envSwitch('CAMPUS_EVENTS_DOWNTOWN'), libraryEnabled: envSwitch('CAMPUS_EVENTS_LIBRARY'), campusBordEnabled: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD'), campusBordTimer: envSwitch('SCHEDULED_JOBS_IN_PROCESS'), classify: classifyCampusEvents, requireAuth, requireAdmin, adminWriteRateLimit })
+const campusEventsRouter = createCampusEventsRouter({ supabase, PUSH_CRON_SECRET, pushCronSecretMatches, warnCronTransient, clubDirectoryCache, engageEnabled: engageSourcesFromSetting(process.env.CAMPUS_EVENTS_ENGAGE), downtownEnabled: envSwitch('CAMPUS_EVENTS_DOWNTOWN'), libraryEnabled: envSwitch('CAMPUS_EVENTS_LIBRARY'), campusBordEnabled: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD'), campusBordTimer: envSwitch('SCHEDULED_JOBS_IN_PROCESS'), CAMPUS_BORD_RELAY_SECRET, campusBordRelaySecretMatches: (header) => bearerSecretMatches(CAMPUS_BORD_RELAY_SECRET, header), classify: classifyCampusEvents, requireAuth, requireAdmin, adminWriteRateLimit })
 app.use(campusEventsRouter)
 
 // ── The student's calendar, classes, tasks, grades, degree and schedule edits ──
@@ -1252,6 +1262,7 @@ app.listen(port, host, async (err) => {
   // and the Supabase Auth call every 6 hours that keeps the Free project from
   // pausing (src/scheduledJobs.mjs). Off by default; once it is on and the log shows
   // the line, pause the two pg_cron jobs (docs/scheduled-jobs-in-process.md).
-  // With CAMPUS_EVENTS_CAMPUS_BORD on, Campus Bord's daily read at 11:15 too.
-  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, readCampusBord: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD') ? campusEventsRouter.readCampusBord : null, supabase })
+  // With CAMPUS_EVENTS_CAMPUS_BORD on, Campus Bord's daily read at 11:15 too,
+  // unless the GitHub workflow relays it (CAMPUS_BORD_RELAY_SECRET).
+  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, readCampusBord: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD') && !CAMPUS_BORD_RELAY_SECRET ? campusEventsRouter.readCampusBord : null, supabase })
 })

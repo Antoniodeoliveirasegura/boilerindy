@@ -442,11 +442,11 @@ test('it refuses to start without both runners and the Supabase client', () => {
   }
 })
 
-test("the switch is off unless set: server.mjs starts the jobs only behind SCHEDULED_JOBS_IN_PROCESS, Campus Bord's read only with CAMPUS_EVENTS_CAMPUS_BORD on too, and .env.example ships it off", () => {
+test("the switch is off unless set: server.mjs starts the jobs only behind SCHEDULED_JOBS_IN_PROCESS, Campus Bord's read only with CAMPUS_EVENTS_CAMPUS_BORD on too and no GitHub relay, and .env.example ships it off", () => {
   const server = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
   const calls = server.split('\n').filter((line) => line.includes('startScheduledJobs(') && !line.startsWith('import '))
   assert.deepEqual(calls, [
-    "  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, readCampusBord: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD') ? campusEventsRouter.readCampusBord : null, supabase })",
+    "  if (envSwitch('SCHEDULED_JOBS_IN_PROCESS')) startScheduledJobs({ runResync: sourcesRouter.runResync, runIngest: campusEventsRouter.runIngest, readCampusBord: envSwitch('CAMPUS_EVENTS_CAMPUS_BORD') && !CAMPUS_BORD_RELAY_SECRET ? campusEventsRouter.readCampusBord : null, supabase })",
   ])
   // The keep-alive's client is the server's one client, whose Auth calls go to
   // Supabase whatever DATA_API_URL says.
