@@ -26,6 +26,7 @@ import {
   liveWhalePageUrl,
   localistPageUrl,
   nextCampusClockTime,
+  relayedCampusBordListings,
   runCampusEventsIngest,
   tribePageRunsPastWindow,
   tribePageUrl,
@@ -867,6 +868,35 @@ test('Campus Bord is read only by a run that asks for it, whatever the hour: the
   const night = fakeFetch(withBord())
   await runCampusEventsIngest({ dryRun: true, campusBordEnabled: true, fetchImpl: night.fetchImpl, now: new Date('2026-12-05T00:41:00.000Z'), sleep: noSleep, log: quiet })
   assert.deepEqual(bordCalls(night.calls).map((c) => c.url), [BORD_URL])
+})
+
+test("Campus Bord's answer relayed from a GitHub runner reads like a fetched one, and the run never fetches the board", async () => {
+  const source = sourceByKey('campus_bord')
+  const fetched = await fetchSourceListings(source, { fetchImpl: async () => json(CAMPUS_BORD), now: BORD_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual(relayedCampusBordListings(CAMPUS_BORD, source, BORD_NOW), fetched)
+
+  const cocoa = CAMPUS_BORD.events['Dec 4'][0]
+  const full = { success: true, events: { 'Dec 4': Array.from({ length: 100 }, (_, i) => ({ ...cocoa, id: `id-${i}` })) } }
+  const cut = relayedCampusBordListings(full, source, BORD_NOW)
+  assert.deepEqual([cut.complete, cut.error, cut.listings.length], [false, 'campus_bord has more than 1 page', 100])
+  // A challenge page, or anything else that is not the board's JSON.
+  for (const body of [null, {}, { success: false }, '<!DOCTYPE html>']) {
+    assert.deepEqual(relayedCampusBordListings(body, source, BORD_NOW), {
+      listings: [], pages: 0, complete: false, error: 'campus_bord answered something other than its JSON on page 1',
+    })
+  }
+
+  const relayed = fakeFetch(withBord())
+  const summary = await runCampusEventsIngest({ dryRun: true, campusBordEnabled: true, campusBordBody: CAMPUS_BORD, fetchImpl: relayed.fetchImpl, now: BORD_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual(bordCalls(relayed.calls), [])
+  assert.equal(summary.sources.at(-1).rows, 5)
+  assert.ok(relayed.calls.length > 0, 'the other sources are still fetched')
+
+  // A relayed challenge page fails the source like a refused fetch, and fetches nothing either.
+  const challenged = fakeFetch(withBord())
+  const failed = await runCampusEventsIngest({ dryRun: true, campusBordEnabled: true, campusBordBody: null, fetchImpl: challenged.fetchImpl, now: BORD_NOW, sleep: noSleep, log: quiet })
+  assert.deepEqual(bordCalls(challenged.calls), [])
+  assert.deepEqual([failed.sources.at(-1).ok, failed.sources.at(-1).rows], [false, 0])
 })
 
 test('a real run that reads Campus Bord writes and sweeps its rows; the runs between, which never ask for it, leave them be', async () => {

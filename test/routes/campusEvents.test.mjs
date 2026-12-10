@@ -60,7 +60,7 @@ function campusEventsTable({ upsert = () => ({ error: null }), select } = {}) {
 const ADMIN = { id: 'admin-1', is_admin: true }
 
 async function withApp(
-  { cronSecret = CRON_SECRET, engageEnabled = false, downtownEnabled = false, libraryEnabled = false, campusBordEnabled = false, campusBordTimer = false, classify = null, table = campusEventsTable(), directory = { ok: true, clubs: [] }, gate, now = NOW, answers = {}, user = ADMIN } = {},
+  { cronSecret = CRON_SECRET, engageEnabled = false, downtownEnabled = false, libraryEnabled = false, campusBordEnabled = false, campusBordTimer = false, relaySecret = '', classify = null, table = campusEventsTable(), directory = { ok: true, clubs: [] }, gate, now = NOW, answers = {}, user = ADMIN } = {},
   run,
 ) {
   const supabase = fakeSupabase({ campus_events: table })
@@ -98,6 +98,8 @@ async function withApp(
     libraryEnabled,
     campusBordEnabled,
     campusBordTimer,
+    CAMPUS_BORD_RELAY_SECRET: relaySecret,
+    campusBordRelaySecretMatches: (header) => Boolean(relaySecret) && header === `Bearer ${relaySecret}`,
     classify,
     ingestOptions: { fetchImpl, now, sleep: async () => {}, log: { log() {}, error() {}, warn() {} } },
     requireAuth: (req, res, next) => {
@@ -638,6 +640,65 @@ test("the admin's Campus Bord routes: admins only, the card's status, and Read n
     const failed = { status: 500, body: { error: { message: "Could not check Campus Bord's read. Please try again.", status: 500 } } }
     assert.deepEqual(await call(STATUS, { method: 'GET', headers: {} }), failed)
     assert.deepEqual(await call(READ, { headers: {} }), failed)
+    assert.deepEqual(fetchedUrls, [])
+  })
+})
+
+const RELAY = '/api/internal/campus-events/campus-bord'
+const RELAY_SECRET = 'relay-secret-for-tests'
+const RELAY_AUTH = { authorization: `Bearer ${RELAY_SECRET}` }
+const RELAYED = 'Campus Bord is read from GitHub, as Cloudflare blocks this server: run the "Campus Bord read" workflow in GitHub Actions instead.'
+
+test("the GitHub relay: its own secret or the 404, the day's status, and a read of the relayed answer that never fetches the board, once a day", async (t) => {
+  const lines = []
+  t.mock.method(console, 'log', (line) => lines.push(line))
+  const board = JSON.parse(BODIES['campusbord.com'])
+  await withApp({ campusBordEnabled: true }, async ({ call }) => {
+    assert.deepEqual(await call(RELAY, { method: 'GET', headers: RELAY_AUTH }), { status: 404, body: NOT_FOUND })
+    assert.deepEqual(await call(RELAY, { body: board, headers: RELAY_AUTH }), { status: 404, body: NOT_FOUND })
+  })
+
+  // 10:00 in Indianapolis; the test moves this clock.
+  const now = new Date('2026-12-04T15:00:00.000Z')
+  await withApp({ campusBordEnabled: true, relaySecret: RELAY_SECRET, now, table: bordRowsSeen(null) }, async ({ call, fetchedUrls }) => {
+    // No token, the cron one or a wrong one.
+    for (const headers of [{}, AUTH, { authorization: 'Bearer nope' }]) {
+      assert.equal((await call(RELAY, { method: 'GET', headers })).status, 401)
+      assert.equal((await call(RELAY, { body: board, headers })).status, 401)
+    }
+    const early = (await call(RELAY, { method: 'GET', headers: RELAY_AUTH })).body.campusBord
+    assert.deepEqual([early.canRead, early.blocked, early.scheduled], [false, TOO_EARLY, true])
+    assert.deepEqual(await call(RELAY, { body: board, headers: RELAY_AUTH }), refused(TOO_EARLY))
+
+    // 11:20: open, and the relayed answer is planned and written like a fetched one.
+    now.setTime(Date.parse('2026-12-04T16:20:00.000Z'))
+    assert.equal((await call(RELAY, { method: 'GET', headers: RELAY_AUTH })).body.campusBord.canRead, true)
+    const read = await call(RELAY, { body: board, headers: RELAY_AUTH })
+    assert.equal(read.status, 200)
+    assert.equal(read.body.sources.find((s) => s.key === 'campus_bord').rows, 5)
+    assert.match(lines.at(-1), / campus_bord=5, \d+ rows, \d+ upserted in \d+ ms$/)
+    assert.deepEqual(await call(RELAY, { body: board, headers: RELAY_AUTH }), refused(READ_TODAY))
+    assert.deepEqual(bordFetches(fetchedUrls), [])
+  })
+
+  // A POST without the board's JSON fails the source: the server never fetches the board itself.
+  await withApp({ campusBordEnabled: true, relaySecret: RELAY_SECRET, now: new Date('2026-12-04T16:20:00.000Z'), table: bordRowsSeen(null) }, async ({ call, fetchedUrls }) => {
+    const empty = await call(RELAY, { headers: RELAY_AUTH })
+    assert.equal(empty.status, 200)
+    assert.equal(empty.body.sources.find((s) => s.key === 'campus_bord').ok, false)
+    assert.deepEqual(bordFetches(fetchedUrls), [])
+  })
+})
+
+test('with the relay on, the admin card counts the workflow as the daily read and Read now points to it', async (t) => {
+  t.mock.method(console, 'log', () => {})
+  await withApp({ campusBordEnabled: true, relaySecret: RELAY_SECRET, now: new Date('2026-12-04T16:30:00.000Z'), table: bordRowsSeen(null) }, async ({ call, fetchedUrls }) => {
+    const status = await call('/api/admin/campus-bord', { method: 'GET', headers: {} })
+    assert.deepEqual(status.body.campusBord, {
+      enabled: true, scheduled: true, readAt: '11:15', nextReadAt: '2026-12-05T16:15:00.000Z',
+      readTodayAt: null, lastRead: null, canRead: false, blocked: RELAYED,
+    })
+    assert.deepEqual(await call('/api/admin/campus-bord/read', { headers: {} }), refused(RELAYED))
     assert.deepEqual(fetchedUrls, [])
   })
 })
