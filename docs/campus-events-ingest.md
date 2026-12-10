@@ -404,16 +404,24 @@ So `.github/workflows/campus-bord-read.yml` reads it, at 16:20 UTC every day
 (11:20 in Indianapolis in winter, 12:20 in summer), or by hand with "Run
 workflow":
 
-1. `GET /api/internal/campus-events/campus-bord` answers the card's status;
-   unless `canRead` is true (before 11:15, or a read already done that day) the
-   run stops there with a notice, never asking the board.
+1. `GET /api/internal/campus-events/campus-bord` answers the card's status.
+   With Campus Bord switched off, every run stops there with a notice, never
+   asking the board. A scheduled run stops there too unless `canRead` is true
+   (not before 11:15, nor after that day's read); a run by hand goes on, as it
+   forces the read.
 2. One `POST` to the board, the same request `campusBordPageUrl` builds, with
    `CAMPUS_BORD_KEY` when the repo has it. No retry.
 3. `POST /api/internal/campus-events/campus-bord` with the board's answer as
    the body: the same once-a-day check and full run as any other read
    (`readCampusBord`), which reads the answer in place of fetching the board
    (`relayedCampusBordListings`). A body that is not the board's JSON fails the
-   source; the server never fetches the board itself on this route.
+   source; the server never fetches the board itself on this route. A run by
+   hand posts to `?force=1`, which skips the read time and the once a day.
+
+A forced read is one more request to the board, outside the owner's once a day
+after 11:00, so keep it for a missed or failed day. Only a read at or after
+11:15 holds the day, so one forced earlier leaves that day's scheduled read,
+of the events approved by 11:00, still to come.
 
 Both routes take `CAMPUS_BORD_RELAY_SECRET` as a bearer token, and without it
 set they answer the 404. With it set, the in-process timer leaves the board
@@ -434,8 +442,9 @@ only for after 11:00.
    (Settings > Secrets and variables > Actions, or `gh secret set
    CAMPUS_BORD_RELAY_SECRET` and `gh secret set CAMPUS_BORD_KEY`, each asking
    for its value).
-3. Once the workflow is on `main`, wait for 16:20 UTC, or after 11:15 in
-   Indianapolis run it from Actions > Campus Bord read > Run workflow. Its log
+3. Once the workflow is on `main`, wait for 16:20 UTC, or force a read now
+   from Actions > Campus Bord read > Run workflow (or `gh workflow run
+   campus-bord-read.yml`). Its log
    prints Campus Bord's line of the run, Render's log line ends with
    `campus_bord=<rows>`, the admin card says what it found, and `/events` lists
    the rows as "via Campus Bord" under Purdue, with the line pointing clubs to

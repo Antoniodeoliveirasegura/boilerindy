@@ -690,6 +690,44 @@ test("the GitHub relay: its own secret or the 404, the day's status, and a read 
   })
 })
 
+test("a forced relay read (Run workflow by hand) reads at any hour and after the day's read, never with Campus Bord off, and one before 11:15 leaves the day's read to come", async (t) => {
+  t.mock.method(console, 'log', () => {})
+  const board = JSON.parse(BODIES['campusbord.com'])
+  const FORCED = `${RELAY}?force=1`
+  const bordRows = (res) => res.body.sources.find((s) => s.key === 'campus_bord').rows
+  // 02:10 in Indianapolis; the test moves this clock.
+  const now = new Date('2026-12-04T07:10:00.000Z')
+  await withApp({ campusBordEnabled: true, relaySecret: RELAY_SECRET, now, table: bordRowsSeen(null) }, async ({ call, fetchedUrls }) => {
+    assert.deepEqual(await call(RELAY, { body: board, headers: RELAY_AUTH }), refused(TOO_EARLY))
+    const forced = await call(FORCED, { body: board, headers: RELAY_AUTH })
+    assert.equal(forced.status, 200)
+    assert.equal(bordRows(forced), 5)
+
+    // 11:20: the day's own read still comes, and holds the day.
+    now.setTime(Date.parse('2026-12-04T16:20:00.000Z'))
+    const status = (await call(RELAY, { method: 'GET', headers: RELAY_AUTH })).body.campusBord
+    assert.deepEqual([status.canRead, status.readTodayAt], [true, null])
+    assert.equal((await call(RELAY, { body: board, headers: RELAY_AUTH })).status, 200)
+    assert.deepEqual(await call(RELAY, { body: board, headers: RELAY_AUTH }), refused(READ_TODAY))
+    assert.equal(bordRows(await call(FORCED, { body: board, headers: RELAY_AUTH })), 5)
+    assert.deepEqual(bordFetches(fetchedUrls), [])
+  })
+  // After a restart, the rows of a read forced before 11:15 do not hold the day either.
+  await withApp({ campusBordEnabled: true, relaySecret: RELAY_SECRET, now: new Date('2026-12-04T16:20:00.000Z'), table: bordRowsSeen('2026-12-04T07:10:00.000+00:00') }, async ({ call }) => {
+    assert.equal((await call(RELAY, { method: 'GET', headers: RELAY_AUTH })).body.campusBord.canRead, true)
+  })
+  await withApp({ campusBordEnabled: false, relaySecret: RELAY_SECRET, now: new Date('2026-12-04T07:10:00.000Z'), table: bordRowsSeen(null) }, async ({ call }) => {
+    assert.deepEqual(await call(FORCED, { body: board, headers: RELAY_AUTH }), refused(SWITCHED_OFF))
+  })
+  // The timer's read a moment before 11:15 still holds the day.
+  const early = new Date('2026-12-04T16:14:59.990Z')
+  await withApp({ campusBordEnabled: true, now: early, table: bordRowsSeen(null) }, async ({ readCampusBord }) => {
+    assert.equal((await readCampusBord({ source: BORD_TIMER, at: Date.parse('2026-12-04T16:15:00.000Z') })).status, 200)
+    early.setTime(Date.parse('2026-12-04T17:00:00.000Z'))
+    assert.deepEqual(await readCampusBord(), refused(READ_TODAY))
+  })
+})
+
 test('with the relay on, the admin card counts the workflow as the daily read and Read now points to it', async (t) => {
   t.mock.method(console, 'log', () => {})
   await withApp({ campusBordEnabled: true, relaySecret: RELAY_SECRET, now: new Date('2026-12-04T16:30:00.000Z'), table: bordRowsSeen(null) }, async ({ call, fetchedUrls }) => {
