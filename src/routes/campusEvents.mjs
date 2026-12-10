@@ -279,7 +279,14 @@ export function createCampusEventsRouter({
   // Campus Bord's one read a day, as its owner asked: the in-process timer
   // reads it at CAMPUS_BORD_READ_AT on the campus clock, and an admin may by
   // hand once that has passed while no read has succeeded that day. A read that
-  // failed does not count, so it can be tried again.
+  // failed does not count, so it can be tried again. The GitHub workflow's run
+  // by hand forces a read past both rules (readCampusBord's `force`).
+
+  // A read holds the day once it ran at today's read time, give or take the
+  // minute a timer may fire early, so one forced before then leaves the day's
+  // own read, of the events approved by 11:00, still to come.
+  const holdsDay = (at, today) =>
+    campusYmd(new Date(at)) === today && campusYmd(new Date(nextCampusClockTime(new Date(at).getTime() + 60_000, CAMPUS_BORD_READ_AT))) !== today
 
   // When today's read succeeded: this process's own read, or after a restart the
   // newest row a read of Campus Bord wrote.
@@ -287,7 +294,7 @@ export function createCampusEventsRouter({
   // writes no row of its own, so a restart after it reads the day as unread;
   // store each read in a table if Campus Bord's own rows ever run that thin.
   async function campusBordReadOn(today) {
-    if (lastCampusBordRead?.ok && campusYmd(new Date(lastCampusBordRead.at)) === today) return lastCampusBordRead.at
+    if (lastCampusBordRead?.ok && holdsDay(lastCampusBordRead.at, today)) return lastCampusBordRead.at
     const { data, error } = await supabase
       .from('campus_events')
       .select('last_seen_at')
@@ -296,7 +303,7 @@ export function createCampusEventsRouter({
       .limit(1)
     if (error) throw error
     const at = data?.[0]?.last_seen_at
-    return at && campusYmd(new Date(at)) === today ? new Date(at).toISOString() : null
+    return at && holdsDay(at, today) ? new Date(at).toISOString() : null
   }
 
   // What the admin's card shows, and what a read checks first.
@@ -325,14 +332,15 @@ export function createCampusEventsRouter({
 
   // Checked and read under one flag, so two calls at once cannot both find the
   // day unread. `at` is the timer's slot, as a timer may fire a moment early.
-  // `body` is the board's answer as the GitHub workflow relayed it.
+  // `body` is the board's answer as the GitHub workflow relayed it; `force`, its
+  // run by hand, skips the read time and the once a day, never the switch.
   let campusBordReading = false
-  async function readCampusBord({ source = ADMIN_READ_ROUTE, at = 0, body } = {}) {
+  async function readCampusBord({ source = ADMIN_READ_ROUTE, at = 0, body, force = false } = {}) {
     if (campusBordReading) return { status: 409, body: { error: { message: 'Campus Bord is being read right now.', status: 409 } } }
     campusBordReading = true
     try {
-      const { blocked } = await campusBordStatus(Math.max(clock().getTime(), at))
-      if (blocked) return { status: 409, body: { error: { message: blocked, status: 409 } } }
+      const { enabled, blocked } = await campusBordStatus(Math.max(clock().getTime(), at))
+      if (blocked && !(force && enabled)) return { status: 409, body: { error: { message: blocked, status: 409 } } }
       return await runIngest({ source, campusBord: true, campusBordBody: body })
     } finally {
       campusBordReading = false
@@ -369,7 +377,8 @@ export function createCampusEventsRouter({
   // The GitHub workflow's relay (.github/workflows/campus-bord-read.yml): GET
   // answers the card's status, so the workflow reads the board only while
   // today's read is open, and POST hands in the board's answer, which takes
-  // the same once-a-day check and run as any other read.
+  // the same once-a-day check and run as any other read; with ?force=1, the
+  // workflow's run by hand, it reads whatever the hour or the day's reads.
   function relayAllowed(req, res, next) {
     if (!CAMPUS_BORD_RELAY_SECRET) return next('route')
     if (!campusBordRelaySecretMatches(req.get('authorization'))) {
@@ -387,7 +396,7 @@ export function createCampusEventsRouter({
   router.post('/api/internal/campus-events/campus-bord', relayAllowed, async (req, res) => {
     try {
       // Never undefined: that would have this server fetch the board itself.
-      const { status, body } = await readCampusBord({ source: RELAY_ROUTE, body: req.body ?? null })
+      const { status, body } = await readCampusBord({ source: RELAY_ROUTE, body: req.body ?? null, force: req.query.force === '1' })
       res.status(status).json(body)
     } catch (error) {
       respondDbError(res, error, CAMPUS_BORD_DB_ERROR)
