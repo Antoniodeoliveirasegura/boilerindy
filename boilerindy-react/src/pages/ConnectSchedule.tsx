@@ -130,6 +130,26 @@ export default function ConnectSchedule() {
     })()
   }, [loadData, needsPurdueConnection])
 
+  // The Past Grades browser extension hands over the UniTime export link after
+  // the student clicks Add to BoilerIndy there (issue #120, option B). Asked for
+  // only while the paste box shows; the student still presses Connect, so the
+  // link gets the same checks as a paste.
+  useEffect(() => {
+    if (needsPurdueConnection) return
+    function onMessage(event: MessageEvent) {
+      if (event.source !== window || event.origin !== window.location.origin) return
+      if (event.data?.type !== 'boilerindy:schedule-link' || typeof event.data.url !== 'string') return
+      setSourceType('purdue')
+      setIcsUrl(event.data.url)
+      setUrlError('')
+      setBannerType('info')
+      setBanner('Your class schedule link came from the Past Grades extension. Press Connect to import it.')
+    }
+    window.addEventListener('message', onMessage)
+    window.postMessage({ type: 'boilerindy:want-schedule-link' }, window.location.origin)
+    return () => window.removeEventListener('message', onMessage)
+  }, [needsPurdueConnection])
+
   // ── Step 1: Link Purdue ──
   // An emailed code links a @purdue.edu address in every PURDUE_AUTH_MODE
   // (issue #181); the card refreshes the session itself.

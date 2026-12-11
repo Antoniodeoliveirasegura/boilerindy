@@ -61,9 +61,29 @@ instead of fetching. See [demo-calendars.md](demo-calendars.md).
 
 This was the recommended option in #120 because it works in production
 today, needs no new infrastructure, and keeps Purdue credentials entirely on
-the student's side. Option B (a browser extension or bookmarklet that grabs
-the export link) stays open as a later convenience; C (server-driven login)
-was rejected; D (CAS) yields identity only, not the feed.
+the student's side. Option B (a browser extension that grabs the export link)
+is the shortcut below; C (server-driven login) was rejected; D (CAS) yields
+identity only, not the feed.
+
+## Shortcut: the Past Grades extension (option B)
+
+The Past Grades browser extension (`Antoniodeoliveirasegura/past-grades`,
+GPL-3.0, a separate program) adds an Add to BoilerIndy button to UniTime's
+Export iCalendar dialog on the Personal Schedule page. On that click it holds
+the link in the browser's session storage and opens `/setup`. The page and
+the extension then trade two `window.postMessage` messages, same window and
+same origin only:
+
+| From | `type` | Data |
+| --- | --- | --- |
+| `/setup`, once the paste box shows | `boilerindy:want-schedule-link` | none |
+| The extension, if a link is waiting (handed over once) | `boilerindy:schedule-link` | `url` |
+
+The page picks Schedule, fills the box and says where the link came from.
+Nothing is sent until the student presses Connect, so the link gets every
+check a paste gets. Without the extension the ask goes unanswered and the page
+is unchanged. The link never travels in a URL: it opens the student's whole
+schedule.
 
 ## Dev-only auto-capture
 

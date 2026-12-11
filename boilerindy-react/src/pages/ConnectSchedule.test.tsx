@@ -90,6 +90,28 @@ it('scrolls the banner into view when a sync reports back', async () => {
   })
 })
 
+// The Past Grades extension answers the page's ask with the UniTime export
+// link (issue #120, option B); the page fills the box and the student connects.
+it('fills the Schedule link the Past Grades extension hands over, and ignores other senders', async () => {
+  const LINK = 'https://timetable.mypurdue.purdue.edu/Timetabling/export?x=abc'
+  const ask = vi.spyOn(window, 'postMessage')
+  renderPage()
+  expect(ask).toHaveBeenCalledWith({ type: 'boilerindy:want-schedule-link' }, window.location.origin)
+
+  const box = screen.getByLabelText('iCalendar Feed URL')
+  const send = (init: MessageEventInit) =>
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'boilerindy:schedule-link', url: LINK }, ...init }))
+  send({ origin: 'https://evil.example', source: window })
+  send({ origin: window.location.origin, source: null })
+  expect(box).toHaveValue('')
+
+  send({ origin: window.location.origin, source: window })
+  await waitFor(() => expect(box).toHaveValue(LINK))
+  expect(screen.getByRole('button', { name: /Schedule/, pressed: true })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Connect Schedule' })).toBeEnabled()
+  expect(screen.getByText(/came from the Past Grades extension/)).toBeInTheDocument()
+})
+
 // The trash button was an icon with no name, read out as just "button".
 it('names the source delete button after the source', async () => {
   sources = [SOURCE]
