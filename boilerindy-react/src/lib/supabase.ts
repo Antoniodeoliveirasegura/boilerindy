@@ -89,7 +89,7 @@ export const signInWithEmail = async (email: string, password: string) => {
 }
 
 // ── Emailed code (issue #638, docs/email-code-sign-in.md) ────────────────────
-// The app's way in: a 6 to 10 digit code to any address, which signs in or makes the
+// The app's way in: a 6-digit code to any address, which signs in or makes the
 // account. Supabase sends it, so its Magic Link and Confirm signup templates
 // must carry {{ .Token }}. A name is kept only for a new account.
 
