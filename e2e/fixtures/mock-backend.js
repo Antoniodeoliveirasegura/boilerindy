@@ -57,8 +57,7 @@ function googleSession(googleUser) {
 
 // The emailed code (enableEmailCode, issue #638): the code the mocked /verify
 // takes, and the access token it answers, which supabase-sync then accepts.
-// Eight digits, as production's Email OTP Length sent on 2026-12-11.
-export const EMAIL_CODE = '13579246'
+export const EMAIL_CODE = '135792'
 const EMAIL_CODE_ACCESS_TOKEN = 'e2e-email-code-access-token'
 
 function emailCodeSession(codeUser) {
