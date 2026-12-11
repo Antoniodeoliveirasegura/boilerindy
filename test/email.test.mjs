@@ -10,6 +10,7 @@ import {
   commercialEmailFooter,
   advertiserPasswordResetEmail,
   purdueVerificationEmail,
+  signInCodeEmail,
   contentReportAlertEmail,
   REPORT_ALERT_NOTE_CHARS,
 } from '../src/email.mjs'
@@ -51,6 +52,21 @@ test('Purdue verification email: honest subject, the code once, no link', () => 
   assert.match(html, /It expires in 10 minutes\./)
   assert.match(html, /If you did not ask for this, ignore it; nothing changes on your account\./)
   assert.doesNotMatch(html, /<a\s|href=/i)
+})
+
+// The two-step code wears the Supabase code email's design (the app icon, the
+// gold code box), with its own expiry and its own "if this wasn't you".
+test('sign-in code email: honest subject, the code once, the Supabase code email design', () => {
+  const { subject, html } = signInCodeEmail({ code: '739451' })
+  assert.equal(subject, 'Your BoilerIndy sign-in code')
+  assert.doesNotMatch(subject, /739451/)
+  assert.equal(html.split('739451').length - 1, 1)
+  assert.match(html, /<img src="https:\/\/www\.boilerindy\.app\/icons\/icon-192\.png"/)
+  assert.match(html, /Here's your sign-in code/)
+  assert.match(html, />Expires in 10 minutes</)
+  assert.match(html, /Never share this code with anyone, even someone who says they're from BoilerIndy\./)
+  assert.match(html, /If this wasn't you, someone may know your password: change it in Settings\./)
+  assert.match(html, /Your Purdue Indianapolis campus companion/)
 })
 
 // The moderators' new-report alert (src/reportAlerts.mjs): what was reported,

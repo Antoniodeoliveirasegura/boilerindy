@@ -184,31 +184,38 @@ export function purdueVerificationEmail({ code }) {
 
 /**
  * The two-step sign-in code (src/twoFactor.mjs). Pure - returns the subject +
- * HTML body. Like the Purdue code email: the code once, no link to click.
+ * HTML body, with the code once. The same design as the Supabase Magic Link
+ * template (Supabase dashboard, Authentication, Emails), which mails the
+ * "Email me a code instead" code, so both sign-in codes look alike. Two lines
+ * differ on purpose: this code expires in 10 minutes, and it is only sent after
+ * the right password, so "if this wasn't you" points to changing it.
  */
 export function signInCodeEmail({ code }) {
   const safeCode = escapeHtml(code)
   const subject = 'Your BoilerIndy sign-in code'
   const html = `
-<table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#f4f4f5;padding:32px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" role="presentation" bgcolor="#f4f4f5" style="background:#f4f4f5;padding:40px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
   <tr><td align="center">
-    <table width="480" cellpadding="0" cellspacing="0" role="presentation" style="background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e4e4e7;">
-      <tr><td style="background:#000000;padding:24px 32px;">
-        <span style="color:#D4A84B;font-size:22px;font-weight:700;letter-spacing:-0.5px;">Boiler<span style="color:#ffffff;">Indy</span></span>
+    <table width="480" cellpadding="0" cellspacing="0" role="presentation" style="width:100%;max-width:480px;background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #e4e4e7;">
+      <tr><td align="center" bgcolor="#0b0b0c" style="background-color:#0b0b0c;background-image:linear-gradient(160deg,#2a2112 0%,#0b0b0c 60%);padding:40px 32px 36px;">
+        <img src="https://www.boilerindy.app/icons/icon-192.png" width="64" height="64" alt="BoilerIndy" style="display:block;margin:0 auto;width:64px;height:64px;border-radius:16px;border:0;">
+        <p style="margin:14px 0 0;font-size:18px;font-weight:700;letter-spacing:-0.3px;color:#D4A84B;">Boiler<span style="color:#ffffff;">Indy</span></p>
+        <h1 style="margin:28px 0 8px;font-size:26px;line-height:1.25;font-weight:700;color:#ffffff;">Here's your sign-in code</h1>
+        <p style="margin:0 0 28px;font-size:15px;line-height:1.6;color:#a1a1aa;">Enter it in BoilerIndy to sign in.</p>
+        <table width="100%" cellpadding="0" cellspacing="0" role="presentation">
+          <tr><td align="center" bgcolor="#16130d" style="background:#16130d;border:1px solid #4a3b1c;border-radius:14px;padding:22px 0;">
+            <span style="font-size:40px;font-weight:700;letter-spacing:12px;padding-left:12px;color:#F0C75E;font-family:'SFMono-Regular',Menlo,Consolas,monospace;">${safeCode}</span>
+          </td></tr>
+        </table>
+        <p style="margin:16px 0 0;font-size:13px;line-height:1.5;color:#71717a;">Expires in 10 minutes</p>
       </td></tr>
-      <tr><td style="padding:32px;">
-        <h1 style="margin:0 0 12px;font-size:20px;color:#18181b;">Finish signing in</h1>
-        <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#52525b;">
-          Your password was just entered on BoilerIndy. Enter this code to finish signing in.
-        </p>
-        <p style="margin:0 0 20px;font-size:34px;font-weight:700;letter-spacing:10px;color:#18181b;font-family:'SFMono-Regular',Menlo,Consolas,monospace;">${safeCode}</p>
-        <p style="margin:0;font-size:15px;line-height:1.6;color:#52525b;">It expires in 10 minutes. Never share it with anyone.</p>
-      </td></tr>
-      <tr><td style="padding:20px 32px;border-top:1px solid #f4f4f5;">
-        <p style="margin:0;font-size:12px;line-height:1.5;color:#a1a1aa;">If this wasn't you, someone may know your password: change it in Settings.</p>
+      <tr><td height="4" bgcolor="#D4A84B" style="height:4px;line-height:4px;font-size:0;background-color:#D4A84B;background-image:linear-gradient(90deg,#B8862E,#F0C75E,#B8862E);">&nbsp;</td></tr>
+      <tr><td align="center" style="padding:28px 40px 32px;">
+        <p style="margin:0;font-size:14px;line-height:1.6;color:#52525b;">Never share this code with anyone, even someone who says they're from BoilerIndy.</p>
+        <p style="margin:12px 0 0;font-size:12px;line-height:1.5;color:#a1a1aa;">If this wasn't you, someone may know your password: change it in Settings.</p>
       </td></tr>
     </table>
-    <p style="margin:16px 0 0;font-size:11px;color:#a1a1aa;">BoilerIndy</p>
+    <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#a1a1aa;">Your Purdue Indianapolis campus companion<br><a href="https://www.boilerindy.app" style="color:#71717a;text-decoration:none;font-weight:600;">boilerindy.app</a></p>
   </td></tr>
 </table>`.trim()
   return { subject, html }
