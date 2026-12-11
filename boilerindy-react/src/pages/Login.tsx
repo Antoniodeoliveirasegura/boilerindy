@@ -53,7 +53,9 @@ function emailCodeMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
-// The emailed code's length, set by the server (CODE_LENGTH in src/twoFactor.mjs).
+// Every code is six digits: the two-step code (CODE_LENGTH in src/twoFactor.mjs)
+// and Supabase's emailed code, whose dashboard Email OTP Length must stay 6
+// (docs/email-code-sign-in.md).
 const CODE_LENGTH = 6
 // How long the Verified check shows before the sign-in moves on.
 const VERIFIED_PAUSE_MS = 700

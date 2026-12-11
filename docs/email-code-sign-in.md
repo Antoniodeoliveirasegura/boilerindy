@@ -30,7 +30,7 @@ could only sign in here with a passkey or through Forgot password.
 |---|---|---|
 | `{{ .Token }}` in the **Magic Link** and **Confirm signup** templates | Authentication, Emails, Templates | Supabase sends Magic Link to an address with an account and Confirm signup to a new one. Without the token the email carries only a link, and the code step has nothing to type |
 | Custom SMTP, such as Resend | Authentication, Emails, SMTP Settings | The built-in sender allows only a few emails an hour for the whole project |
-| Email OTP length 6 | Authentication, Providers, Email | The code step and the app both draw six boxes |
+| Email OTP Length **6**, and keep it there | Authentication, Sign In / Providers, Email | Every BoilerIndy code is six digits: the website's code step and the app both take exactly six. Any other length turns every emailed code away, as it did on 2026-12-11 when it was 8 |
 
 The same settings serve the app and the website, since both ask Supabase for
 the code.
