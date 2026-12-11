@@ -53,8 +53,12 @@ function emailCodeMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
-// The emailed code's length, set by the server (CODE_LENGTH in src/twoFactor.mjs).
+// The two-step code's length (CODE_LENGTH in src/twoFactor.mjs), and the
+// shortest code Supabase emails.
 const CODE_LENGTH = 6
+// Supabase's emailed code (issue #638) is as long as the dashboard's Email OTP
+// Length, 6 to 10, a setting this page cannot read: the field takes any of them.
+const EMAIL_CODE_MAX = 10
 // How long the Verified check shows before the sign-in moves on.
 const VERIFIED_PAUSE_MS = 700
 
@@ -434,22 +438,25 @@ export default function Login() {
   }
 
   // Typing, deleting, paste and the browser's code suggestion all land here.
-  // The code sends itself once it has every digit: there is no Verify button.
+  // A two-step code sends itself on its sixth digit: it has no Verify button.
+  // An emailed code's length is unknown, so it sends itself only when it
+  // arrives whole (paste or the suggestion); typed, Verify sends it.
   function handleCodeChange(value: string) {
-    const next = value.replace(/\D/g, '').slice(0, CODE_LENGTH)
+    const emailed = pendingCode?.flow === 'code'
+    const next = value.replace(/\D/g, '').slice(0, emailed ? EMAIL_CODE_MAX : CODE_LENGTH)
     // The field is read-only while a verify is out; this holds for a script too.
     if (verifying.current || next === code) return
     setCode(next)
     setCodeState('entering')
     setCodeNote('')
-    if (next.length === CODE_LENGTH) void verifyCode(next)
+    if (next.length >= CODE_LENGTH && (!emailed || next.length - code.length > 1)) void verifyCode(next)
   }
 
-  // Enter in the field: a retry after a connection error, or a nudge.
+  // Enter in the field or Verify: a retry after a connection error, or a nudge.
   function handleCodeSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (code.length === CODE_LENGTH) void verifyCode(code)
-    else setCodeNote(`Enter the ${CODE_LENGTH}-digit code from the email.`)
+    if (code.length >= CODE_LENGTH) void verifyCode(code)
+    else setCodeNote(pendingCode?.flow === 'code' ? 'Enter the whole code from the email.' : `Enter the ${CODE_LENGTH}-digit code from the email.`)
   }
 
   async function verifyCode(value: string) {
@@ -596,6 +603,8 @@ export default function Login() {
   const segmentClass = (active: boolean) =>
     `pill justify-center ${active ? 'pill-active' : 'border-transparent bg-transparent hover:bg-[var(--color-surface)]'}`
   const textLink = 'font-semibold text-[var(--color-accent)] hover:underline underline-offset-2'
+  // A tile a digit, never fewer than six.
+  const codeTiles = Math.max(CODE_LENGTH, code.length)
 
   // Issue #389. With no stored session the form shows at once, while boot's
   // session read is still out: the form needs nothing from the server, which
@@ -815,8 +824,9 @@ export default function Login() {
                       <span aria-hidden="true">Verified</span>
                     </div>
                   ) : (
-                    // One real input over six drawn tiles: a screen reader meets
-                    // one labelled field, and paste and autofill fill it whole.
+                    // One real input over drawn tiles (six, or one a digit for a
+                    // longer emailed code): a screen reader meets one labelled
+                    // field, and paste and autofill fill it whole.
                     <div className="group relative">
                       <label htmlFor="code" className="sr-only">Verification code</label>
                       <input
@@ -832,10 +842,14 @@ export default function Login() {
                         autoComplete="one-time-code"
                         autoFocus
                       />
-                      <div aria-hidden="true" className="grid grid-cols-6 gap-2 sm:gap-2.5">
-                        {Array.from({ length: CODE_LENGTH }, (_, i) => {
+                      <div
+                        aria-hidden="true"
+                        className="grid gap-2 sm:gap-2.5"
+                        style={{ gridTemplateColumns: `repeat(${codeTiles}, minmax(0, 1fr))` }}
+                      >
+                        {Array.from({ length: codeTiles }, (_, i) => {
                           const digit = code[i]
-                          const active = codeState !== 'verifying' && i === Math.min(code.length, CODE_LENGTH - 1)
+                          const active = codeState !== 'verifying' && i === Math.min(code.length, codeTiles - 1)
                           return (
                             <div
                               key={i}
@@ -889,6 +903,12 @@ export default function Login() {
                       </button>
                     )}
                   </div>
+
+                  {pendingCode.flow === 'code' && codeState !== 'verified' && (
+                    <button type="submit" disabled={codeState === 'verifying'} className="btn btn-primary min-h-11 w-full">
+                      Verify
+                    </button>
+                  )}
 
                   {banners}
 
