@@ -139,16 +139,8 @@ afterEach(() => {
 
 describe('Login: an emailed code, with no password (issue #638)', () => {
   const codeButton = () => screen.getByRole('button', { name: 'Email me a code instead' })
-  const verifyButton = () => screen.getByRole('button', { name: 'Verify' })
-  const codeTiles = () => codeField().parentElement!.querySelector('[aria-hidden="true"]')!.children
 
-  async function reachEmailCodeStep() {
-    fireEvent.change(emailField(), { target: { value: 'student@gmail.com' } })
-    fireEvent.click(codeButton())
-    await screen.findByRole('heading', { level: 1, name: 'Enter the code' })
-  }
-
-  test('sends a code to the address, and Verify signs in through Supabase, with no trust box', async () => {
+  test('sends a code to the address, and the sixth digit signs in through Supabase, with no trust box', async () => {
     const establishSession = vi.fn(async () => ({ user: { id: 'u1' }, onboarding: { linkedSourceCount: 1 } }))
     Object.assign(auth, { establishSession })
     renderLoginWithLanding()
@@ -159,8 +151,6 @@ describe('Login: an emailed code, with no password (issue #638)', () => {
     expect(screen.getByText('Sent to student@gmail.com')).toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: /Trust this device/ })).toBeNull()
     typeCode('481902')
-    expect(emailCode.verify).not.toHaveBeenCalled()
-    fireEvent.click(verifyButton())
     await signedInPage()
     expect(emailCode.verify).toHaveBeenCalledWith('student@gmail.com', '481902')
     expect(establishSession).toHaveBeenCalledTimes(1)
@@ -190,7 +180,6 @@ describe('Login: an emailed code, with no password (issue #638)', () => {
     fireEvent.click(codeButton())
     await screen.findByRole('heading', { level: 1, name: 'Enter the code' })
     typeCode('000000')
-    fireEvent.click(verifyButton())
     await waitFor(() => expect(codeNote()).toHaveTextContent('That code is wrong or has expired. Check it, or send a new one.'))
     expect(codeField()).toHaveAttribute('aria-invalid', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Send a new code' }))
@@ -205,44 +194,10 @@ describe('Login: an emailed code, with no password (issue #638)', () => {
     fireEvent.click(codeButton())
     await screen.findByRole('heading', { level: 1, name: 'Enter the code' })
     typeCode('481902')
-    fireEvent.click(verifyButton())
     expect(await screen.findByText(/Could not finish signing in. Send yourself a new code/)).toBeInTheDocument()
     expect(passkey.signOut).toHaveBeenCalledWith({ scope: 'local' })
     expect(screen.getByRole('heading', { level: 1, name: 'Welcome back' })).toBeInTheDocument()
     expect(emailField()).toHaveValue('student@gmail.com')
-  })
-
-  // Supabase sends as many digits as the dashboard's Email OTP Length (6 to
-  // 10), which the page cannot read; six boxes once turned every 8-digit code away.
-  test('an 8-digit code, typed, gets a tile a digit and is sent whole', async () => {
-    renderLogin()
-    await reachEmailCodeStep()
-    expect(codeTiles()).toHaveLength(6)
-    fireEvent.click(verifyButton())
-    expect(codeNote()).toHaveTextContent('Enter the whole code from the email.')
-    typeCode('80461805')
-    expect(codeField()).toHaveValue('80461805')
-    expect(codeTiles()).toHaveLength(8)
-    expect(emailCode.verify).not.toHaveBeenCalled()
-    fireEvent.click(verifyButton())
-    await waitFor(() => expect(emailCode.verify).toHaveBeenCalledTimes(1))
-    expect(emailCode.verify).toHaveBeenCalledWith('student@gmail.com', '80461805')
-  })
-
-  test.each(['481902', '8046 1805', '1234567890'])('a pasted code of any length Supabase sends (%s) sends itself once', async (pasted) => {
-    renderLogin()
-    await reachEmailCodeStep()
-    fireEvent.change(codeField(), { target: { value: pasted } })
-    expect(codeTiles()).toHaveLength(pasted.replace(/\D/g, '').length)
-    await waitFor(() => expect(emailCode.verify).toHaveBeenCalledTimes(1))
-    expect(emailCode.verify).toHaveBeenCalledWith('student@gmail.com', pasted.replace(/\D/g, ''))
-  })
-
-  test('a code longer than ten digits, the most Supabase sends, is cut to ten', async () => {
-    renderLogin()
-    await reachEmailCodeStep()
-    fireEvent.change(codeField(), { target: { value: '123456789012' } })
-    await waitFor(() => expect(emailCode.verify).toHaveBeenCalledWith('student@gmail.com', '1234567890'))
   })
 
   test('a send refused for too many codes says to wait', async () => {
