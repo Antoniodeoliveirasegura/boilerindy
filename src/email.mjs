@@ -150,7 +150,18 @@ const codeBox = (code) => `<table width="100%" cellpadding="0" cellspacing="0" r
           </td></tr>
         </table>`
 
+// A gold button to `url`, already escaped, for an email whose job is a link.
+const goldButton = (safeUrl, label) => `<table cellpadding="0" cellspacing="0" role="presentation" align="center"><tr>
+          <td align="center" bgcolor="#D4A84B" style="border-radius:12px;background-color:#D4A84B;background-image:linear-gradient(90deg,#B8862E,#F0C75E,#B8862E);">
+            <a href="${safeUrl}" style="display:inline-block;padding:14px 32px;font-size:16px;font-weight:700;color:#0b0b0c;text-decoration:none;border-radius:12px;">${label}</a>
+          </td>
+        </tr></table>`
+
+const pasteLink = (safeUrl) =>
+  `If the button doesn't work, paste this link into your browser:<br><span style="font-size:12px;word-break:break-all;color:#a1a1aa;">${safeUrl}</span>`
+
 const NEVER_SHARE = "Never share this code with anyone, even someone who says they're from BoilerIndy."
+const RESET_IGNORE = "Didn't ask for this? You can ignore it; your password stays the same."
 
 /** Branded BoilerIndy reset email. Pure - returns the subject + HTML body. */
 export function advertiserPasswordResetEmail({ resetUrl, companyName }) {
@@ -160,16 +171,66 @@ export function advertiserPasswordResetEmail({ resetUrl, companyName }) {
   const html = brandedEmail({
     title: 'Reset your password',
     lead: `${hi} got a request to reset the password for your BoilerIndy advertiser account.`,
-    middle: `<table cellpadding="0" cellspacing="0" role="presentation" align="center"><tr>
-          <td align="center" bgcolor="#D4A84B" style="border-radius:12px;background-color:#D4A84B;background-image:linear-gradient(90deg,#B8862E,#F0C75E,#B8862E);">
-            <a href="${safeUrl}" style="display:inline-block;padding:14px 32px;font-size:16px;font-weight:700;color:#0b0b0c;text-decoration:none;border-radius:12px;">Reset password</a>
-          </td>
-        </tr></table>`,
+    middle: goldButton(safeUrl, 'Reset password'),
     expires: 'Expires in 1 hour',
-    notice: `If the button doesn't work, paste this link into your browser:<br><span style="font-size:12px;word-break:break-all;color:#a1a1aa;">${safeUrl}</span>`,
-    aside: "Didn't ask for this? You can ignore it; your password stays the same.",
+    notice: pasteLink(safeUrl),
+    aside: RESET_IGNORE,
   })
   return { subject, html }
+}
+
+/**
+ * The emails Supabase Auth sends itself, from the templates pasted into its
+ * dashboard (Authentication, Emails, Templates), in the same design as the
+ * API's. `pnpm run docs:email-templates` writes them to
+ * docs/supabase-email-templates/ to paste; the {{ }} values are Supabase's.
+ * "Expires in 1 hour" is the dashboard's Email OTP Expiration, 3600 seconds.
+ * - magicLink: the emailed code to an address with an account (both clients'
+ *   "Email me a code instead"). A code only, no link.
+ * - confirmSignup: the same code to a new address, and the link the app's
+ *   password sign-up waits for ("Check your email to confirm your account").
+ * - resetPassword: the link of Forgot password, on the website and in the app.
+ */
+export function supabaseEmailTemplates() {
+  const code = codeBox('{{ .Token }}')
+  const url = '{{ .ConfirmationURL }}'
+  return {
+    magicLink: {
+      subject: 'Your BoilerIndy sign-in code',
+      html: brandedEmail({
+        title: "Here's your sign-in code",
+        lead: 'Enter it in BoilerIndy to sign in.',
+        middle: code,
+        expires: 'Expires in 1 hour',
+        notice: NEVER_SHARE,
+        aside: "Didn't ask for this? You can ignore it; nothing changes on your account.",
+      }),
+    },
+    confirmSignup: {
+      subject: 'Confirm your BoilerIndy account',
+      html: brandedEmail({
+        title: 'Welcome to BoilerIndy',
+        lead: 'Enter this code in BoilerIndy, or press the button, to finish making your account.',
+        middle: `${code}
+        <div style="height:20px;line-height:20px;font-size:0;">&nbsp;</div>
+        ${goldButton(url, 'Confirm my email')}`,
+        expires: 'Expires in 1 hour',
+        notice: NEVER_SHARE,
+        aside: "Didn't sign up for BoilerIndy? You can ignore this email.",
+      }),
+    },
+    resetPassword: {
+      subject: 'Reset your BoilerIndy password',
+      html: brandedEmail({
+        title: 'Reset your password',
+        lead: 'We got a request to reset the password for your BoilerIndy account.',
+        middle: goldButton(url, 'Choose a new password'),
+        expires: 'Expires in 1 hour',
+        notice: pasteLink(url),
+        aside: RESET_IGNORE,
+      }),
+    },
+  }
 }
 
 /**
