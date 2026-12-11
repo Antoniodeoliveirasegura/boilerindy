@@ -111,113 +111,101 @@ export function commercialEmailFooter({ unsubscribeUrl } = {}) {
 </table>`.trim()
 }
 
-/** Branded BoilerIndy reset email. Pure - returns the subject + HTML body. */
-export function advertiserPasswordResetEmail({ resetUrl, companyName }) {
-  const safeUrl = escapeHtml(resetUrl)
-  const greeting = companyName ? `Hi ${escapeHtml(companyName)},` : 'Hi there,'
-  const subject = 'Reset your BoilerIndy advertiser password'
-  const html = `
-<table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#f4f4f5;padding:32px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-  <tr><td align="center">
-    <table width="480" cellpadding="0" cellspacing="0" role="presentation" style="background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e4e4e7;">
-      <tr><td style="background:#000000;padding:24px 32px;">
-        <span style="color:#D4A84B;font-size:22px;font-weight:700;letter-spacing:-0.5px;">Boiler<span style="color:#ffffff;">Indy</span></span>
-        <span style="color:#a1a1aa;font-size:12px;margin-left:8px;">Advertiser Portal</span>
-      </td></tr>
-      <tr><td style="padding:32px;">
-        <p style="margin:0 0 12px;font-size:15px;color:#52525b;">${greeting}</p>
-        <h1 style="margin:0 0 12px;font-size:20px;color:#18181b;">Reset your password</h1>
-        <p style="margin:0 0 24px;font-size:15px;line-height:1.6;color:#52525b;">
-          We got a request to reset the password for your BoilerIndy advertiser account. Click the button below to choose a new one. This link expires in 1 hour.
-        </p>
-        <table cellpadding="0" cellspacing="0" role="presentation"><tr>
-          <td style="border-radius:8px;background:#D4A84B;">
-            <a href="${safeUrl}" style="display:inline-block;padding:13px 28px;font-size:15px;font-weight:600;color:#000000;text-decoration:none;border-radius:8px;">Reset password</a>
-          </td>
-        </tr></table>
-        <p style="margin:24px 0 0;font-size:13px;line-height:1.6;color:#71717a;">If the button doesn't work, paste this link into your browser:</p>
-        <p style="margin:6px 0 0;font-size:12px;word-break:break-all;color:#a1a1aa;">${safeUrl}</p>
-      </td></tr>
-      <tr><td style="padding:20px 32px;border-top:1px solid #f4f4f5;">
-        <p style="margin:0;font-size:12px;line-height:1.5;color:#a1a1aa;">Didn't request this? You can safely ignore this email - your password won't change.</p>
-      </td></tr>
-    </table>
-    <p style="margin:16px 0 0;font-size:11px;color:#a1a1aa;">BoilerIndy · Advertiser Portal</p>
-  </td></tr>
-</table>`.trim()
-  return { subject, html }
-}
-
 /**
- * The Purdue email verification code (issue #181). Pure - returns the subject
- * + HTML body. The code appears once, set large and spaced out with CSS so a
- * copy still pastes as six digits; no link, so there is nothing to click in a
- * look-alike message.
+ * Every BoilerIndy email's design, the one the owner set for the Supabase
+ * Magic Link template (Supabase dashboard, Authentication, Emails) so the
+ * mail from Supabase and from this server looks alike: a dark top with the app
+ * icon, the title, a lead and `middle` (a code box or a button), a gold rule,
+ * then a white notice. Takes HTML: escape anything a user typed first. The site
+ * name in the footer is text, not a link, so a code email has nothing to click.
  */
-export function purdueVerificationEmail({ code }) {
-  const safeCode = escapeHtml(code)
-  const subject = 'Your BoilerIndy verification code'
-  const html = `
-<table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#f4f4f5;padding:32px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-  <tr><td align="center">
-    <table width="480" cellpadding="0" cellspacing="0" role="presentation" style="background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e4e4e7;">
-      <tr><td style="background:#000000;padding:24px 32px;">
-        <span style="color:#D4A84B;font-size:22px;font-weight:700;letter-spacing:-0.5px;">Boiler<span style="color:#ffffff;">Indy</span></span>
-      </td></tr>
-      <tr><td style="padding:32px;">
-        <h1 style="margin:0 0 12px;font-size:20px;color:#18181b;">Your verification code</h1>
-        <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#52525b;">
-          Enter this code in BoilerIndy to link this Purdue email to your account.
-        </p>
-        <p style="margin:0 0 20px;font-size:34px;font-weight:700;letter-spacing:10px;color:#18181b;font-family:'SFMono-Regular',Menlo,Consolas,monospace;">${safeCode}</p>
-        <p style="margin:0;font-size:15px;line-height:1.6;color:#52525b;">It expires in 10 minutes.</p>
-      </td></tr>
-      <tr><td style="padding:20px 32px;border-top:1px solid #f4f4f5;">
-        <p style="margin:0;font-size:12px;line-height:1.5;color:#a1a1aa;">If you did not ask for this, ignore it; nothing changes on your account.</p>
-      </td></tr>
-    </table>
-    <p style="margin:16px 0 0;font-size:11px;color:#a1a1aa;">BoilerIndy</p>
-  </td></tr>
-</table>`.trim()
-  return { subject, html }
-}
-
-/**
- * The two-step sign-in code (src/twoFactor.mjs). Pure - returns the subject +
- * HTML body, with the code once. The same design as the Supabase Magic Link
- * template (Supabase dashboard, Authentication, Emails), which mails the
- * "Email me a code instead" code, so both sign-in codes look alike. Two lines
- * differ on purpose: this code expires in 10 minutes, and it is only sent after
- * the right password, so "if this wasn't you" points to changing it.
- */
-export function signInCodeEmail({ code }) {
-  const safeCode = escapeHtml(code)
-  const subject = 'Your BoilerIndy sign-in code'
-  const html = `
+function brandedEmail({ title, lead, middle, expires, notice, aside }) {
+  return `
 <table width="100%" cellpadding="0" cellspacing="0" role="presentation" bgcolor="#f4f4f5" style="background:#f4f4f5;padding:40px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
   <tr><td align="center">
     <table width="480" cellpadding="0" cellspacing="0" role="presentation" style="width:100%;max-width:480px;background:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #e4e4e7;">
       <tr><td align="center" bgcolor="#0b0b0c" style="background-color:#0b0b0c;background-image:linear-gradient(160deg,#2a2112 0%,#0b0b0c 60%);padding:40px 32px 36px;">
         <img src="https://www.boilerindy.app/icons/icon-192.png" width="64" height="64" alt="BoilerIndy" style="display:block;margin:0 auto;width:64px;height:64px;border-radius:16px;border:0;">
         <p style="margin:14px 0 0;font-size:18px;font-weight:700;letter-spacing:-0.3px;color:#D4A84B;">Boiler<span style="color:#ffffff;">Indy</span></p>
-        <h1 style="margin:28px 0 8px;font-size:26px;line-height:1.25;font-weight:700;color:#ffffff;">Here's your sign-in code</h1>
-        <p style="margin:0 0 28px;font-size:15px;line-height:1.6;color:#a1a1aa;">Enter it in BoilerIndy to sign in.</p>
-        <table width="100%" cellpadding="0" cellspacing="0" role="presentation">
-          <tr><td align="center" bgcolor="#16130d" style="background:#16130d;border:1px solid #4a3b1c;border-radius:14px;padding:22px 0;">
-            <span style="font-size:40px;font-weight:700;letter-spacing:12px;padding-left:12px;color:#F0C75E;font-family:'SFMono-Regular',Menlo,Consolas,monospace;">${safeCode}</span>
-          </td></tr>
-        </table>
-        <p style="margin:16px 0 0;font-size:13px;line-height:1.5;color:#71717a;">Expires in 10 minutes</p>
+        <h1 style="margin:28px 0 8px;font-size:26px;line-height:1.25;font-weight:700;color:#ffffff;">${title}</h1>
+        <p style="margin:0 0 28px;font-size:15px;line-height:1.6;color:#a1a1aa;">${lead}</p>
+        ${middle}
+        <p style="margin:16px 0 0;font-size:13px;line-height:1.5;color:#71717a;">${expires}</p>
       </td></tr>
       <tr><td height="4" bgcolor="#D4A84B" style="height:4px;line-height:4px;font-size:0;background-color:#D4A84B;background-image:linear-gradient(90deg,#B8862E,#F0C75E,#B8862E);">&nbsp;</td></tr>
       <tr><td align="center" style="padding:28px 40px 32px;">
-        <p style="margin:0;font-size:14px;line-height:1.6;color:#52525b;">Never share this code with anyone, even someone who says they're from BoilerIndy.</p>
-        <p style="margin:12px 0 0;font-size:12px;line-height:1.5;color:#a1a1aa;">If this wasn't you, someone may know your password: change it in Settings.</p>
+        <p style="margin:0;font-size:14px;line-height:1.6;color:#52525b;">${notice}</p>
+        <p style="margin:12px 0 0;font-size:12px;line-height:1.5;color:#a1a1aa;">${aside}</p>
       </td></tr>
     </table>
-    <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#a1a1aa;">Your Purdue Indianapolis campus companion<br><a href="https://www.boilerindy.app" style="color:#71717a;text-decoration:none;font-weight:600;">boilerindy.app</a></p>
+    <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#a1a1aa;">Your Purdue Indianapolis campus companion<br><span style="color:#71717a;font-weight:600;">boilerindy.app</span></p>
   </td></tr>
 </table>`.trim()
+}
+
+// The code, once, large and spaced with CSS so a copy still pastes as digits.
+const codeBox = (code) => `<table width="100%" cellpadding="0" cellspacing="0" role="presentation">
+          <tr><td align="center" bgcolor="#16130d" style="background:#16130d;border:1px solid #4a3b1c;border-radius:14px;padding:22px 0;">
+            <span style="font-size:40px;font-weight:700;letter-spacing:12px;padding-left:12px;color:#F0C75E;font-family:'SFMono-Regular',Menlo,Consolas,monospace;">${escapeHtml(code)}</span>
+          </td></tr>
+        </table>`
+
+const NEVER_SHARE = "Never share this code with anyone, even someone who says they're from BoilerIndy."
+
+/** Branded BoilerIndy reset email. Pure - returns the subject + HTML body. */
+export function advertiserPasswordResetEmail({ resetUrl, companyName }) {
+  const safeUrl = escapeHtml(resetUrl)
+  const hi = companyName ? `Hi ${escapeHtml(companyName)}, we` : 'We'
+  const subject = 'Reset your BoilerIndy advertiser password'
+  const html = brandedEmail({
+    title: 'Reset your password',
+    lead: `${hi} got a request to reset the password for your BoilerIndy advertiser account.`,
+    middle: `<table cellpadding="0" cellspacing="0" role="presentation" align="center"><tr>
+          <td align="center" bgcolor="#D4A84B" style="border-radius:12px;background-color:#D4A84B;background-image:linear-gradient(90deg,#B8862E,#F0C75E,#B8862E);">
+            <a href="${safeUrl}" style="display:inline-block;padding:14px 32px;font-size:16px;font-weight:700;color:#0b0b0c;text-decoration:none;border-radius:12px;">Reset password</a>
+          </td>
+        </tr></table>`,
+    expires: 'Expires in 1 hour',
+    notice: `If the button doesn't work, paste this link into your browser:<br><span style="font-size:12px;word-break:break-all;color:#a1a1aa;">${safeUrl}</span>`,
+    aside: "Didn't ask for this? You can ignore it; your password stays the same.",
+  })
+  return { subject, html }
+}
+
+/**
+ * The Purdue email verification code (issue #181). Pure - returns the subject
+ * + HTML body: the code once and no link, so there is nothing to click in a
+ * look-alike message.
+ */
+export function purdueVerificationEmail({ code }) {
+  const subject = 'Your BoilerIndy verification code'
+  const html = brandedEmail({
+    title: "Here's your verification code",
+    lead: 'Enter it in BoilerIndy to link this Purdue email to your account.',
+    middle: codeBox(code),
+    expires: 'Expires in 10 minutes',
+    notice: NEVER_SHARE,
+    aside: 'If you did not ask for this, ignore it; nothing changes on your account.',
+  })
+  return { subject, html }
+}
+
+/**
+ * The two-step sign-in code (src/twoFactor.mjs). Pure - returns the subject +
+ * HTML body, with the code once. Its own two lines: this code expires in 10
+ * minutes, and it is only sent after the right password, so "if this wasn't
+ * you" points to changing it rather than to ignoring the email.
+ */
+export function signInCodeEmail({ code }) {
+  const subject = 'Your BoilerIndy sign-in code'
+  const html = brandedEmail({
+    title: "Here's your sign-in code",
+    lead: 'Enter it in BoilerIndy to sign in.',
+    middle: codeBox(code),
+    expires: 'Expires in 10 minutes',
+    notice: NEVER_SHARE,
+    aside: "If this wasn't you, someone may know your password: change it in Settings.",
+  })
   return { subject, html }
 }
 

@@ -42,6 +42,17 @@ test('transactional reset email has an honest, non-deceptive subject', () => {
   assert.match(subject, /password/i)
 })
 
+test('reset email: the button and the pasteable link both go to the reset URL, and the company name is escaped', () => {
+  const resetUrl = 'https://www.boilerindy.app/advertiser/reset?token=a&b'
+  const { html } = advertiserPasswordResetEmail({ resetUrl, companyName: '<b>Acme</b>' })
+  assert.equal(html.split('https://www.boilerindy.app/advertiser/reset?token=a&amp;b').length - 1, 2)
+  assert.match(html, /<a href="https:\/\/www\.boilerindy\.app\/advertiser\/reset\?token=a&amp;b"[^>]*>Reset password<\/a>/)
+  assert.match(html, /Hi &lt;b&gt;Acme&lt;\/b&gt;, we got a request/)
+  assert.match(html, />Expires in 1 hour</)
+  assert.match(html, /<img src="https:\/\/www\.boilerindy\.app\/icons\/icon-192\.png"/)
+  assert.match(advertiserPasswordResetEmail({ resetUrl }).html, />We got a request/)
+})
+
 // Issue #181: the verification code email is transactional too. Its subject
 // says what it is, and the code is in the body exactly once, with no link.
 test('Purdue verification email: honest subject, the code once, no link', () => {
@@ -49,7 +60,7 @@ test('Purdue verification email: honest subject, the code once, no link', () => 
   assert.equal(subject, 'Your BoilerIndy verification code')
   assert.equal(html.split('042917').length - 1, 1)
   assert.doesNotMatch(subject, /042917/)
-  assert.match(html, /It expires in 10 minutes\./)
+  assert.match(html, />Expires in 10 minutes</)
   assert.match(html, /If you did not ask for this, ignore it; nothing changes on your account\./)
   assert.doesNotMatch(html, /<a\s|href=/i)
 })
@@ -67,6 +78,7 @@ test('sign-in code email: honest subject, the code once, the Supabase code email
   assert.match(html, /Never share this code with anyone, even someone who says they're from BoilerIndy\./)
   assert.match(html, /If this wasn't you, someone may know your password: change it in Settings\./)
   assert.match(html, /Your Purdue Indianapolis campus companion/)
+  assert.doesNotMatch(html, /<a\s|href=/i)
 })
 
 // The moderators' new-report alert (src/reportAlerts.mjs): what was reported,
