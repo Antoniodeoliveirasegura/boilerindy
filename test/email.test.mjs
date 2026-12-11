@@ -5,15 +5,48 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 import {
   commercialEmailFooter,
   advertiserPasswordResetEmail,
   purdueVerificationEmail,
   signInCodeEmail,
+  supabaseEmailTemplates,
   contentReportAlertEmail,
   REPORT_ALERT_NOTE_CHARS,
 } from '../src/email.mjs'
+import { TEMPLATES_DIR, renderTemplateFiles } from '../scripts/supabase-email-templates.mjs'
+
+// The Supabase templates are pasted into its dashboard from these files, so
+// they must match the code, and each must carry what its flow needs.
+test('the committed Supabase email templates match the code', () => {
+  const dir = fileURLToPath(new URL(`../${TEMPLATES_DIR}/`, import.meta.url))
+  const generated = renderTemplateFiles()
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.html')).sort(), Object.keys(generated).sort())
+  for (const [file, body] of Object.entries(generated)) {
+    assert.equal(readFileSync(dir + file, 'utf8'), body, `${TEMPLATES_DIR}/${file} is behind the code: run pnpm run docs:email-templates`)
+  }
+})
+
+test('Supabase templates: the code where a client asks for one, the link where a client waits for one', () => {
+  const { magicLink, confirmSignup, resetPassword } = supabaseEmailTemplates()
+  // Magic Link: the code both clients type, and nothing to click.
+  assert.equal(magicLink.html.split('{{ .Token }}').length - 1, 1)
+  assert.doesNotMatch(magicLink.html, /<a\s|href=|ConfirmationURL/)
+  // Confirm signup: the code for a new address, and the link the app's password sign-up waits for.
+  assert.equal(confirmSignup.html.split('{{ .Token }}').length - 1, 1)
+  assert.match(confirmSignup.html, /<a href="\{\{ \.ConfirmationURL \}\}"[^>]*>Confirm my email<\/a>/)
+  // Reset Password: the link, as a button and to paste.
+  assert.equal(resetPassword.html.split('{{ .ConfirmationURL }}').length - 1, 2)
+  assert.doesNotMatch(resetPassword.html, /Token/)
+  for (const { subject, html } of [magicLink, confirmSignup, resetPassword]) {
+    assert.match(subject, /BoilerIndy/)
+    assert.match(html, /<img src="https:\/\/www\.boilerindy\.app\/icons\/icon-192\.png"/)
+    assert.match(html, />Expires in 1 hour</)
+  }
+})
 
 test('commercialEmailFooter throws without a postal address (CAN-SPAM)', () => {
   delete process.env.MAIL_POSTAL_ADDRESS

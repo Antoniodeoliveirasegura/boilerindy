@@ -18,6 +18,7 @@
     "check:conventions": "node scripts/check-conventions.mjs dashes && node scripts/check-conventions.mjs commits",
     "check:db": "node scripts/check-db-apply.mjs",
     "docs:routes": "node scripts/list-routes.mjs --write",
+    "docs:email-templates": "node scripts/supabase-email-templates.mjs --write",
     "playwright:install": "playwright install chromium",
     "vapid:generate": "node scripts/generate-vapid-keys.mjs"
   },
