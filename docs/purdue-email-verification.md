@@ -129,8 +129,10 @@ means the student has to request a new code. Answers `503` and `500` as above.
 
 `purdueVerificationEmail` in `src/email.mjs`, sent through `sendEmail`
 (Resend), is a transactional message: the subject "Your BoilerIndy
-verification code", the code set large, "It expires in 10 minutes.", a line
-saying to ignore it if it was not asked for, and no link. It uses the same
+verification code", the code set large, "Expires in 10 minutes", a line
+saying to ignore it if it was not asked for, and no link. It is drawn by
+`brandedEmail`, like every email the API sends, in the design of the Supabase
+Magic Link template. It uses the same
 `RESEND_API_KEY`, `RESEND_FROM` and `MAIL_REPLY_TO` as the advertiser password
 reset.
 
