@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { campusDay, campusHm } from './campusClock'
 import {
   addManualClass,
   applyScheduleOverridesToItems,
@@ -14,7 +15,9 @@ import {
 } from './scheduleOverrideStore'
 
 // PR #179 - schedule corrections that survive an ICS re-sync, kept per user in
-// localStorage. Dates below are fixed weekdays: 2026-09-07 is a Monday.
+// localStorage. Dates below are fixed weekdays: 2026-09-07 is a Monday, and
+// MON is 10:30 AM on campus. The browser is in Seoul (UTC+9), where that is
+// 11:30 PM: class times are campus times in any zone.
 const MON = '2026-09-07T14:30:00.000Z'
 const SAT = '2026-09-12T14:30:00.000Z'
 
@@ -30,7 +33,14 @@ function classItem(overrides: Record<string, unknown> = {}) {
   }
 }
 
-beforeEach(() => localStorage.clear())
+beforeEach(() => {
+  localStorage.clear()
+  vi.stubEnv('TZ', 'Asia/Seoul')
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
 
 describe('loadScheduleOverrides', () => {
   test('returns an empty state for an anonymous user', () => {
@@ -127,13 +137,14 @@ describe('manual classes', () => {
       startHm: '07:00',
       endHm: '07:50',
     })
-    const monday = new Date(2026, 8, 7, 15, 0)
+    // 11 AM Monday on campus, already midnight going into Tuesday in Seoul.
+    const monday = new Date('2026-09-07T15:00:00.000Z')
     const items = manualClassesForDays(state.manual, monday, 7)
-    const starts = items.map((item) => new Date(item.startTime as string))
-    expect(starts.map((d) => [d.getDate(), d.getHours(), d.getMinutes()])).toEqual([
-      [7, 7, 0],
-      [9, 7, 0],
-      [11, 7, 0],
+    const starts = items.map((item) => item.startTime as string)
+    expect(starts.map((at) => [campusDay(at), campusHm(at)])).toEqual([
+      ['2026-09-07', '07:00'],
+      ['2026-09-09', '07:00'],
+      ['2026-09-11', '07:00'],
     ])
     expect(new Set(items.map((item) => item.id)).size).toBe(3)
     expect(items[0].id).toBe(`manual-${state.manual[0].id}-2026-09-07`)
@@ -157,7 +168,7 @@ describe('applyScheduleOverridesToItems', () => {
     const [out] = applyScheduleOverridesToItems([item], state)
     expect(out.title).toBe('CS 180')
     expect(out.location).toBe('HAAS 111')
-    expect(new Date(out.startTime as string).getHours()).toBe(11)
+    expect(out.startTime).toBe('2026-09-07T15:00:00.000Z') // 11 AM on campus, midnight in Seoul
     expect(item.title).toBe('CS 18000')
   })
 
@@ -179,6 +190,10 @@ describe('applyScheduleOverridesToItems', () => {
 })
 
 describe('isoToHm', () => {
+  test('reads the campus time, not the browser\'s', () => {
+    expect(isoToHm(MON)).toBe('10:30')
+  })
+
   test('falls back to 09:00 for missing or invalid input', () => {
     expect(isoToHm(null)).toBe('09:00')
     expect(isoToHm('not-a-date')).toBe('09:00')

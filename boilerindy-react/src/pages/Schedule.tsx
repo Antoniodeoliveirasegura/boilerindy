@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { mapHrefForRoom } from '../lib/buildingCode'
+import { campusDayInWeek, campusHm, campusMinuteOfDay, campusParts, campusTimeOn, campusWeekday, formatCampusClock } from '../lib/campusClock'
 import { splitCourseCode } from '../lib/courseCode'
 import { errorMessage } from '../lib/queries/publicData'
 import { useMyClasses } from '../lib/queries/userData'
@@ -82,30 +83,19 @@ function CourseCode({ text, className = '' }: { text: string; className?: string
   )
 }
 
-// The time gutter: "9:30" over "AM", from the meeting's local start time.
+// Days and times are read on the campus clock (lib/campusClock), in any
+// browser's zone. The time gutter: "9:30" over "AM", from the start.
 function gutterTime(iso: string): { hm: string; half: string } {
-  const date = new Date(iso)
-  const hours = date.getHours()
-  const hm = `${((hours + 11) % 12) + 1}:${String(date.getMinutes()).padStart(2, '0')}`
-  return { hm, half: hours < 12 ? 'AM' : 'PM' }
+  const { hour, minute } = campusParts(iso)
+  const hm = `${((hour + 11) % 12) + 1}:${String(minute).padStart(2, '0')}`
+  return { hm, half: hour < 12 ? 'AM' : 'PM' }
 }
 
-function minutesOfDay(iso: string): number {
-  const date = new Date(iso)
-  return date.getHours() * 60 + date.getMinutes()
-}
-
-function getDayName(dateValue: string | Date) {
-  // 'en-US' on purpose: DAYS and DAY_CODES below are English, so a browser set
-  // to another locale would return "lunes" and match nothing.
-  return new Date(dateValue).toLocaleDateString('en-US', { weekday: 'long' })
-}
+const getDayName = campusWeekday
 
 function getTimeRange(startTime: string, endTime: string | null | undefined) {
-  const start = new Date(startTime)
-  const end = endTime ? new Date(endTime) : null
-  const startLabel = start.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  const endLabel = end ? end.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+  const startLabel = formatCampusClock(startTime)
+  const endLabel = endTime ? formatCampusClock(endTime) : ''
   return endLabel ? `${startLabel} - ${endLabel}` : startLabel
 }
 
@@ -167,16 +157,8 @@ function getWeeklyPattern(
       ? applyHmToIso(item.endTime || item.startTime, override.endHm)
       : item.endTime
 
-    const start = new Date(startTime)
-    const end = endTime ? new Date(endTime) : null
-    const key = [
-      day,
-      seriesKey,
-      start.getHours(),
-      start.getMinutes(),
-      end?.getHours() || '',
-      end?.getMinutes() || '',
-    ].join('|')
+    // A section's meetings are one row however the term's clock changes go.
+    const key = [day, seriesKey, campusHm(startTime), endTime ? campusHm(endTime) : ''].join('|')
 
     const existingDays = seriesDays.get(seriesKey) || new Set()
     existingDays.add(day)
@@ -223,13 +205,10 @@ function getWeeklyPattern(
     const pattern = getPatternLabel(manual.days.filter((d) => DAYS.includes(d)))
     for (const day of manual.days) {
       if (!DAYS.includes(day)) continue
-      // Anchor ISO to a representative weekday so sorting stays stable for this day.
-      const dayIndex = DAYS.indexOf(day)
-      const anchor = new Date()
-      const delta = dayIndex - ((anchor.getDay() + 6) % 7)
-      anchor.setDate(anchor.getDate() + delta)
-      const anchoredStart = applyHmToIso(anchor.toISOString(), manual.startHm)
-      const anchoredEnd = applyHmToIso(anchor.toISOString(), manual.endHm)
+      // Anchored on this campus week's day, so the detail panel names a real date.
+      const anchor = campusDayInWeek(new Date(), day)
+      const anchoredStart = campusTimeOn(anchor, manual.startHm)
+      const anchoredEnd = campusTimeOn(anchor, manual.endHm)
       grouped[day].push({
         id: `manual|${manual.id}|${day}`,
         seriesKey: `manual|${manual.id}`,
@@ -250,7 +229,8 @@ function getWeeklyPattern(
   }
 
   for (const day of DAYS) {
-    grouped[day].sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime())
+    // By time of day: a row's start is its first meeting, so dates differ between rows.
+    grouped[day].sort((a, b) => campusMinuteOfDay(a.startTime) - campusMinuteOfDay(b.startTime))
   }
 
   return grouped
@@ -371,8 +351,8 @@ export default function Schedule() {
   // not started yet (after the last one once the day is done).
   const nowIndex = useMemo(() => {
     if (selectedDay !== todayName || !classes.length) return -1
-    const nowMinutes = now.getHours() * 60 + now.getMinutes()
-    const next = classes.findIndex((cls) => minutesOfDay(cls.startTime) > nowMinutes)
+    const nowMinutes = campusMinuteOfDay(now)
+    const next = classes.findIndex((cls) => campusMinuteOfDay(cls.startTime) > nowMinutes)
     return next === -1 ? classes.length : next
   }, [classes, now, selectedDay, todayName])
 

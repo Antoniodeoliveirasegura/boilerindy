@@ -4,6 +4,8 @@
  * Migrated to TypeScript (issue #20).
  */
 
+import { campusHm, campusWeekday } from './campusClock'
+
 export type CalendarItem = {
   title?: string
   description?: string
@@ -52,17 +54,15 @@ function getRecurringClassItems(items: CalendarItem[] | null | undefined): Calen
 
   for (const item of items || []) {
     if (shouldExcludeFromSchedule(item)) continue
-    const start = new Date(item.startTime ?? '')
-    const end = item.endTime ? new Date(item.endTime) : null
+    // On the campus clock, so a section stays one pattern across a clock change.
+    const start = item.startTime ?? ''
     const key = [
       item.title || '',
       item.description || '',
       item.location || '',
-      start.getDay(),
-      start.getHours(),
-      start.getMinutes(),
-      end?.getHours() || '',
-      end?.getMinutes() || '',
+      campusWeekday(start),
+      campusHm(start),
+      item.endTime ? campusHm(item.endTime) : '',
     ].join('|')
 
     const group = patterns.get(key) || []

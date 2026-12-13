@@ -11,15 +11,15 @@
 
 import { useEffect, useState } from 'react'
 import { authRequest } from './authApi'
-import { localIsoDate } from './localDate'
+import { addCampusDays, campusDay, campusHm, campusTimeOn, campusWeekday } from './campusClock'
 
 export type ScheduleSeriesOverride = {
   code?: string
   name?: string
   room?: string
-  /** "HH:mm" 24h local */
+  /** "HH:mm" 24h, Indianapolis time */
   startHm?: string
-  /** "HH:mm" 24h local */
+  /** "HH:mm" 24h, Indianapolis time */
   endHm?: string
   /** If set, only keep meetings on these weekday names */
   days?: string[]
@@ -49,14 +49,6 @@ const EMPTY: ScheduleOverrideState = { series: {}, manual: [] }
  * lab), because the student was never offered a box to keep it.
  */
 const EDITABLE_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
-
-/**
- * Weekday name in English. DAYS/EDITABLE_DAYS are hardcoded English, so the
- * lookup must not follow the browser locale or every comparison fails.
- */
-function weekdayName(date: Date): string {
-  return date.toLocaleDateString('en-US', { weekday: 'long' })
-}
 
 function storageKey(userId: string): string {
   return `boilerindy-schedule-overrides-v1-${userId}`
@@ -363,18 +355,15 @@ export function removeManualClass(
   })
 }
 
+// Class times are Indianapolis times (lib/campusClock), so an edit made from
+// Seoul moves a class to the hour the student typed on campus, not in Seoul.
 export function isoToHm(iso: string | null | undefined): string {
-  if (!iso) return '09:00'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '09:00'
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  return (iso && campusDay(iso) && campusHm(iso)) || '09:00'
 }
 
+/** The instant at campus time `hm` on the campus day of `iso`. */
 export function applyHmToIso(iso: string, hm: string): string {
-  const d = new Date(iso)
-  const [h, m] = normalizeHm(hm).split(':').map(Number)
-  d.setHours(h, m, 0, 0)
-  return d.toISOString()
+  return campusTimeOn(campusDay(iso), normalizeHm(hm))
 }
 
 export function formatHmRange(startHm: string, endHm: string): string {
@@ -420,7 +409,7 @@ export function applyScheduleOverridesToItems<T extends OverridableClassItem>(
     if (override?.hidden) continue
 
     if (override?.days?.length && item.startTime) {
-      const day = weekdayName(new Date(item.startTime))
+      const day = campusWeekday(item.startTime)
       if (EDITABLE_DAYS.includes(day) && !override.days.includes(day)) continue
     }
 
@@ -450,27 +439,25 @@ export function manualClassesAsItems(
   manual: ManualClass[],
   dayDate: Date = new Date(),
 ): OverridableClassItem[] {
-  const dayName = weekdayName(dayDate)
+  const day = campusDay(dayDate)
+  const dayName = campusWeekday(dayDate)
   return (manual || [])
     .filter((row) => row.days.includes(dayName))
-    .map((row) => {
-      const anchor = new Date(dayDate)
-      return {
-        id: `manual-${row.id}`,
-        title: row.code,
-        description: row.name,
-        location: row.room || 'Location unavailable',
-        startTime: applyHmToIso(anchor.toISOString(), row.startHm),
-        endTime: applyHmToIso(anchor.toISOString(), row.endHm),
-      }
-    })
+    .map((row) => ({
+      id: `manual-${row.id}`,
+      title: row.code,
+      description: row.name,
+      location: row.room || 'Location unavailable',
+      startTime: campusTimeOn(day, row.startHm),
+      endTime: campusTimeOn(day, row.endHm),
+    }))
 }
 
 /**
  * Manual classes as dated items for each of `days` calendar days from
  * `firstDay` (Home's week strip and next-class board). Home used to expand
  * them for today alone, so a class added by hand never showed on any other
- * day and the board skipped tomorrow's. Each meeting's id carries its local
+ * day and the board skipped tomorrow's. Each meeting's id carries its campus
  * date, so the same class on two days never shares an id.
  */
 export function manualClassesForDays(
@@ -478,10 +465,12 @@ export function manualClassesForDays(
   firstDay: Date = new Date(),
   days = 7,
 ): OverridableClassItem[] {
+  const first = campusDay(firstDay)
   return Array.from({ length: Math.max(0, days) }, (_, i) => {
-    const day = new Date(firstDay)
-    day.setDate(firstDay.getDate() + i)
-    return manualClassesAsItems(manual, day).map((item) => ({ ...item, id: `${item.id}-${localIsoDate(day)}` }))
+    const day = addCampusDays(first, i)
+    // Campus noon names the day in any zone.
+    const noon = new Date(campusTimeOn(day, '12:00'))
+    return manualClassesAsItems(manual, noon).map((item) => ({ ...item, id: `${item.id}-${day}` }))
   }).flat()
 }
 
