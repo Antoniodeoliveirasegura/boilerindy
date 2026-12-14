@@ -132,6 +132,9 @@ rights to the BoilerIndy name or logo.
   `pnpm test:backend`; `pnpm -C boilerindy-react run lint`, `run typecheck`,
   `test`, `run build`; `pnpm exec playwright test` (Chromium once via
   `pnpm exec playwright install chromium`); `pnpm run check:conventions`.
+  The e2e specs mock the backend, so a route or page change is also checked
+  against the running app with `.claude/skills/verify/SKILL.md`. Reviews
+  follow `REVIEW.md`.
 - Then post a status comment on the issue in the existing voice: a heading
   `### <what> landed in #<PR> (<date>)`, bullets of what changed and what was
   verified, and `Still open, owner only:` when something remains. Do not

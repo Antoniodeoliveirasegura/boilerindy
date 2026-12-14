@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import Schedule from './Schedule'
+import { campusTimeOn } from '../lib/campusClock'
 
 // Issue #372: with PURDUE_AUTH_MODE=off, needsPurdueConnection is always false,
 // and the setup card read that as "linked", telling students who never linked
@@ -26,10 +27,18 @@ const auth = vi.hoisted(() => ({
 }))
 vi.mock('../context/AuthContext', () => ({ useAuth: () => auth }))
 
+// Every test runs with the browser in Seoul (UTC+9), as the owner's was when
+// each class read at its Seoul hour: days and times must read on the campus
+// clock. vi.stubEnv writes process.env.TZ, which Node applies at once.
+beforeEach(() => {
+  vi.stubEnv('TZ', 'Asia/Seoul')
+})
+
 afterEach(() => {
   cleanup()
   classes.data = { items: [] }
   localStorage.clear()
+  vi.unstubAllEnvs()
 })
 
 function renderWith(onboarding: Partial<typeof auth.onboarding>) {
@@ -63,10 +72,9 @@ describe('Schedule setup card', () => {
   })
 })
 
-// A local time on a fixed week: Monday 2026-10-12 to Friday 2026-10-16.
+// A campus time on a fixed week: Monday 2026-10-12 to Friday 2026-10-16.
 function at(day: number, hm: string) {
-  const [h, m] = hm.split(':').map(Number)
-  return new Date(2026, 9, 12 + day, h, m).toISOString()
+  return campusTimeOn(`2026-10-${12 + day}`, hm)
 }
 
 function meeting(title: string, description: string, location: string, day: number, start: string, end: string) {
@@ -254,7 +262,7 @@ describe('Weekday tabs', () => {
   // one, so a screen reader heard five identical buttons.
   test('mark the selected day as pressed and today as the current date', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 9, 14, 9, 0)) // Wednesday
+    vi.setSystemTime(new Date(campusTimeOn('2026-10-14', '09:00'))) // Wednesday on campus, 10 PM in Seoul
     renderClasses([meeting('PHYS 17200 Modern Mechanics', 'Lecture', 'PHYS 112', 0, '09:30', '10:20')])
 
     expect(dayTab('Wednesday')).toHaveAttribute('aria-pressed', 'true')
@@ -266,5 +274,30 @@ describe('Weekday tabs', () => {
     expect(dayTab('Monday')).not.toHaveAttribute('aria-current')
     expect(dayTab('Wednesday')).toHaveAttribute('aria-pressed', 'false')
     expect(dayTab('Wednesday')).toHaveAttribute('aria-current', 'date')
+  })
+})
+
+// A Spring 2027 schedule read from Seoul: PHYS 27200 meets MW at 8:30 AM,
+// which Seoul reads as 10:30 PM before the 2027-03-14 clock change and 9:30 PM
+// after it, so each section showed as two rows, at Seoul hours.
+describe('Campus clock', () => {
+  // Mondays and Wednesdays, two weeks either side of Sunday 2027-03-14.
+  const days = ['2027-03-01', '2027-03-03', '2027-03-08', '2027-03-10', '2027-03-15', '2027-03-17', '2027-03-22', '2027-03-24']
+  const phys = days.map((day) => ({
+    title: 'PHYS 27200',
+    description: 'Lecture',
+    location: 'IO 105',
+    startTime: campusTimeOn(day, '08:30'),
+    endTime: campusTimeOn(day, '09:20'),
+  }))
+
+  test('a section across the clock change is one row, at its Indianapolis time', () => {
+    renderClasses(phys)
+    fireEvent.click(dayTab('Monday'))
+    const rows = screen.getAllByText('Lecture').map((el) => el.closest('.cursor-pointer')).filter(Boolean) as HTMLElement[]
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveTextContent('8:30 AM - 9:20 AM')
+    expect(rows[0]).toHaveTextContent('Meets MW · 4 times this term')
+    expect(screen.queryByText(/PM - /)).toBeNull()
   })
 })
