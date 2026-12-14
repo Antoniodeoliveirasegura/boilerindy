@@ -10,6 +10,7 @@ import {
   campusWeekday,
   formatCampusClock,
   formatCampusDay,
+  formatCampusShortDay,
 } from './campusClock'
 
 // The browser is in Seoul (UTC+9, no daylight saving), as the owner's was when
@@ -69,10 +70,13 @@ describe('campus clock in a Seoul browser', () => {
   test('names a campus date, the change day included', () => {
     expect(formatCampusDay('2027-03-14')).toBe('Sunday, March 14')
     expect(formatCampusDay('2027-03-15')).toBe('Monday, March 15')
+    // 11:59 PM on Monday in Indianapolis, already Tuesday afternoon in Seoul.
+    expect(formatCampusShortDay('2027-03-16T03:59:00.000Z')).toBe('Mon, Mar 15')
   })
 
   test('answers empty for an invalid instant instead of throwing', () => {
     expect(campusParts('not-a-date').day).toBe('')
     expect(formatCampusClock('')).toBe('')
+    expect(formatCampusShortDay('')).toBe('')
   })
 })

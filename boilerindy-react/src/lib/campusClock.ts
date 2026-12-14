@@ -22,6 +22,7 @@ const PARTS = new Intl.DateTimeFormat('en-US', {
 })
 const CLOCK = new Intl.DateTimeFormat('en-US', { timeZone: CAMPUS_TIME_ZONE, hour: 'numeric', minute: '2-digit' })
 const LONG_DAY = new Intl.DateTimeFormat('en-US', { timeZone: CAMPUS_TIME_ZONE, weekday: 'long', month: 'long', day: 'numeric' })
+const SHORT_DAY = new Intl.DateTimeFormat('en-US', { timeZone: CAMPUS_TIME_ZONE, weekday: 'short', month: 'short', day: 'numeric' })
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
 const valid = (date: Date) => Number.isFinite(date.getTime())
@@ -58,6 +59,12 @@ export function formatCampusClock(at: Instant): string {
 
 /** "Monday, December 14" for the campus date `day` (`YYYY-MM-DD`). */
 export const formatCampusDay = (day: string): string => LONG_DAY.format(new Date(campusTimeOn(day, '12:00')))
+
+/** "Mon, Mar 15": the campus date of an instant; empty when it is invalid. */
+export function formatCampusShortDay(at: Instant): string {
+  const date = new Date(at)
+  return valid(date) ? SHORT_DAY.format(date) : ''
+}
 
 /** `YYYY-MM-DD` `days` calendar days after `day`. */
 export function addCampusDays(day: string, days: number): string {

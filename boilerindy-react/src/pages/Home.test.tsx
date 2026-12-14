@@ -279,14 +279,44 @@ it('shows a week-long event that is the only one left as on now, until its last 
 
 // A feed deadline ends when it starts, and the rows used the event formatter.
 it('shows a deadline as one time, never a zero-length range', async () => {
-  const due = new Date()
-  due.setDate(due.getDate() + 2)
-  due.setHours(23, 59, 0, 0)
-  calendar.items = [{ id: 'hw-6', title: 'ECE 20200 Homework 6', category: 'assignment', startTime: due.toISOString(), endTime: due.toISOString() }]
+  const due = campusTimeOn(addCampusDays(campusDay(new Date()), 2), '23:59')
+  calendar.items = [{ id: 'hw-6', title: 'ECE 20200 Homework 6', category: 'assignment', startTime: due, endTime: due }]
   renderHome()
 
   expect(await within(tasksDueCard()).findByText(/^Due by end of day · /)).toBeInTheDocument()
   expect(within(tasksDueCard()).queryByText(/11:59 PM - 11:59 PM/)).toBeNull()
+})
+
+// The rows read the browser's clock, so from Seoul a Monday 11:59 PM deadline
+// in Indianapolis showed as "TUE", "1:59 PM · Tue" (12:59 PM after the
+// 2027-03-14 clock change), and a 5 PM quiz as Tuesday morning. They read the
+// campus clock now, like the free-time line and the week strip.
+it.each([
+  { week: 'before the clock change', now: '2027-03-06T15:00:00Z', quiz: '2027-03-08T22:00:00Z', hw: '2027-03-09T04:59:00Z', day: 8 },
+  { week: 'after the clock change', now: '2027-03-13T15:00:00Z', quiz: '2027-03-15T21:00:00Z', hw: '2027-03-16T03:59:00Z', day: 15 },
+])('shows Tasks due on the campus clock from Seoul, $week', async ({ now, quiz, hw, day }) => {
+  vi.stubEnv('TZ', 'Asia/Seoul')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(now))
+  try {
+    expect(new Date(hw).getDay()).toBe(2) // the browser reads the Monday deadline as a Tuesday
+    calendar.items = [
+      { id: 'quiz-3', title: 'CS 25100 Quiz 3', category: 'quiz', startTime: quiz, endTime: quiz },
+      { id: 'hw-6', title: 'ECE 20200 Homework 6', category: 'assignment', startTime: hw, endTime: hw },
+    ]
+    renderHome()
+
+    const row = async (name: string) => (await within(tasksDueCard()).findByText(name)).closest('li') as HTMLElement
+    const quizRow = await row('Quiz 3')
+    expect(quizRow.querySelector('.when')?.textContent).toBe(`MON${day}`)
+    expect(quizRow.querySelector('.meta')?.textContent).toBe(`5:00 PM · Mon, Mar ${day}`)
+    const hwRow = await row('Homework 6')
+    expect(hwRow.querySelector('.when')?.textContent).toBe(`MON${day}`)
+    expect(hwRow.querySelector('.meta')?.textContent).toBe(`Due by end of day · Mon, Mar ${day}`)
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  }
 })
 
 // The empty state used to say "Nothing due right now" when the read failed.

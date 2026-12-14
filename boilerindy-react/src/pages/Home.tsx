@@ -46,7 +46,7 @@ import FlapDigit from '../components/FlapDigit'
 import { useUserLocation } from '../hooks/useUserLocation'
 import { mapHrefForRoom } from '../lib/buildingCode'
 import { localIsoDate, startOfWeek } from '../lib/localDate'
-import { addCampusDays, campusDay, campusMinuteOfDay, campusParts, campusWeekday, formatCampusClock, formatCampusDay } from '../lib/campusClock'
+import { addCampusDays, campusDay, campusMinuteOfDay, campusParts, campusWeekday, formatCampusClock, formatCampusDay, formatCampusShortDay } from '../lib/campusClock'
 import { splitCourseCode } from '../lib/courseCode'
 import { dueSoonHours, dueSoonLabel } from '../lib/urgency'
 import { aiCacheKey, readAiCache, writeAiCache } from '../lib/aiInsightCache'
@@ -181,13 +181,14 @@ function filterTodayRelevantEvents(items: any[], now: Date) {
  * A deadline's time for the Tasks due rows: one clock time, never an event's
  * "start - end" range (a feed deadline ends when it starts, which read as
  * "11:59 PM - 11:59 PM"). D2L's 23:59 stamp reads as the end of the day and a
- * midnight or all-day item as all day, as on Assignments.
+ * midnight or all-day item as all day, as on Assignments. Campus clock, so
+ * an 11:59 PM deadline in Indianapolis reads as the end of the day from any zone.
  */
 function formatDueTime(item: { startTime: string; allDay?: boolean }) {
-  const due = new Date(item.startTime)
-  if (item.allDay || (due.getHours() === 0 && due.getMinutes() === 0)) return 'All day'
-  if (due.getHours() === 23 && due.getMinutes() === 59) return 'Due by end of day'
-  return shortTime(due)
+  const { hour, minute } = campusParts(item.startTime)
+  if (item.allDay || (hour === 0 && minute === 0)) return 'All day'
+  if (hour === 23 && minute === 59) return 'Due by end of day'
+  return formatCampusClock(item.startTime)
 }
 
 function formatDashboardEventTime(startTime: string, endTime?: string | null) {
@@ -255,15 +256,7 @@ function courseParts(title: string): { code: string | null; name: string } {
   return split?.rest ? { code: split.code, name: split.rest } : { code: null, name: String(title || '').trim() }
 }
 
-function shortTime(d: Date) {
-  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-}
-
-function shortWeekdayCaps(d: Date) {
-  return d.toLocaleDateString(undefined, { weekday: 'short' }).toUpperCase()
-}
-
-/** "MON" on the campus clock, for the class board, the free-time line and the week strip. */
+/** "MON" on the campus clock, for the class board, the free-time line, the week strip and Tasks due. */
 function campusWeekdayCaps(at: Date | string) {
   return campusWeekday(at).slice(0, 3).toUpperCase()
 }
@@ -1987,8 +1980,8 @@ export default function Home() {
                   <li key={item.id} className={dueSoon ? 'urgent' : undefined}>
                     <Link to="/assignments">
                       <span className="when" aria-hidden="true">
-                        <span>{shortWeekdayCaps(due)}</span>
-                        <b>{due.getDate()}</b>
+                        <span>{campusWeekdayCaps(due)}</span>
+                        <b>{Number(campusDay(due).slice(8))}</b>
                       </span>
                       <span className="body">
                         {code && <span className="code">{code}</span>}
@@ -1997,7 +1990,7 @@ export default function Home() {
                         <span className="meta">
                           {formatDueTime(item)}
                           {' · '}
-                          {due.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}
+                          {formatCampusShortDay(due)}
                         </span>
                       </span>
                       {dueSoon ? (
