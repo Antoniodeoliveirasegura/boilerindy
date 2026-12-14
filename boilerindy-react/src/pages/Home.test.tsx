@@ -467,6 +467,30 @@ it('previews the current meal, specials first', async () => {
   }
 })
 
+// The hours are campus hours, but the needle and the closing alert read the
+// browser's clock: at 8:30 PM in Indianapolis, 9:30 or 10:30 AM in Seoul, the
+// needle sat in the morning and the 9 PM close never came up. They read the
+// campus clock now.
+it.each([
+  { week: 'before the clock change', now: '2027-03-09T01:30:00Z' },
+  { week: 'after the clock change', now: '2027-03-16T00:30:00Z' },
+])('puts the dining needle and closing alert on the campus clock from Seoul, $week', async ({ now }) => {
+  vi.stubEnv('TZ', 'Asia/Seoul')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(now))
+  try {
+    expect(new Date(now).getHours()).toBeLessThan(12) // the browser reads 8:30 PM as a morning
+    serveDining({ ...diningSnapshot({ is_open: true, hours: '7:00 AM - 9:00 PM' }), weekday: 'Monday' })
+    renderHome()
+
+    expect(await screen.findByText('Tower Dining closes in 30 min')).toBeInTheDocument()
+    expect((diningCard().querySelector('[data-dining-now]') as HTMLElement).style.left).toBe('85.4%') // 20:30 of 24:00
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  }
+})
+
 // Issue #469: a favorite dish on today's or tomorrow's menu is a smart alert.
 it('says when a favorite dish is on today\'s menu', async () => {
   const { authRequest } = await import('../lib/authApi')

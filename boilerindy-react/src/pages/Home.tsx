@@ -46,7 +46,7 @@ import FlapDigit from '../components/FlapDigit'
 import { useUserLocation } from '../hooks/useUserLocation'
 import { mapHrefForRoom } from '../lib/buildingCode'
 import { localIsoDate, startOfWeek } from '../lib/localDate'
-import { addCampusDays, campusDay, campusParts, campusWeekday, formatCampusClock, formatCampusDay } from '../lib/campusClock'
+import { addCampusDays, campusDay, campusMinuteOfDay, campusParts, campusWeekday, formatCampusClock, formatCampusDay } from '../lib/campusClock'
 import { splitCourseCode } from '../lib/courseCode'
 import { dueSoonHours, dueSoonLabel } from '../lib/urgency'
 import { aiCacheKey, readAiCache, writeAiCache } from '../lib/aiInsightCache'
@@ -680,7 +680,7 @@ export default function Home() {
     if (!tower) return none
     // The snapshot names the Indianapolis calendar day it was built for; the
     // browser's own weekday is only a fallback (a student can be on another date).
-    const todayName = (typeof data.weekday === 'string' && data.weekday) || new Date().toLocaleDateString('en-US', { weekday: 'long' })
+    const todayName = (typeof data.weekday === 'string' && data.weekday) || campusWeekday(new Date())
     const todayHrs = tower.weekly_hours?.[todayName]
     const status = {
       name: tower.name,
@@ -986,19 +986,17 @@ export default function Home() {
 
     // Dining closing within 45 minutes
     if (diningStatus?.is_open && diningStatus.hours) {
+      // The hours are campus hours, so count down on the campus clock.
       const match = diningStatus.hours.match(/(\d{1,2}:\d{2}\s*[AP]M)\s*$/i)
-      if (match) {
-        const todayStr = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-        const closeTime = new Date(`${todayStr} ${match[1]}`)
-        if (!isNaN(closeTime.getTime())) {
-          const minsUntilClose = Math.round((closeTime.getTime() - nowMs) / 60000)
-          if (minsUntilClose > 0 && minsUntilClose <= 45) {
-            alerts.push({
-              icon: 'dining',
-              route: 'r-din',
-              text: `${diningStatus.name} closes in ${minsUntilClose} min`,
-            })
-          }
+      const closeMinutes = match ? parseClockMinutes(match[1]) : null
+      if (closeMinutes != null) {
+        const minsUntilClose = closeMinutes - campusMinuteOfDay(now)
+        if (minsUntilClose > 0 && minsUntilClose <= 45) {
+          alerts.push({
+            icon: 'dining',
+            route: 'r-din',
+            text: `${diningStatus.name} closes in ${minsUntilClose} min`,
+          })
         }
       }
     }
@@ -1768,7 +1766,7 @@ export default function Home() {
         // The day's opening hours on a 24-hour track with an amber needle at
         // now. Drawn only when the hours parse; the text above carries them.
         const ranges = diningStatus ? parseHourRanges(diningStatus.hours) : []
-        const nowShare = (now.getHours() * 60 + now.getMinutes()) / (24 * 60)
+        const nowShare = campusMinuteOfDay(now) / (24 * 60)
         const diningState = diningStatus ? openState(diningStatus) : null
         return (
           <div className="card card-pad r-din">
@@ -1814,6 +1812,7 @@ export default function Home() {
                         />
                       ))}
                       <span
+                        data-dining-now
                         className="absolute -top-1.5 -bottom-1.5 w-[3px] -ml-[1.5px] rounded-[1px] bg-[var(--color-gold)] shadow-[0_0_0_1.5px_var(--color-surface)]"
                         style={{ left: pct(nowShare) }}
                       />
