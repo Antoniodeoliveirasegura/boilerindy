@@ -9,6 +9,7 @@ import {
   campusTimeOn,
   campusWeekday,
   formatCampusClock,
+  formatCampusDay,
 } from './campusClock'
 
 // The browser is in Seoul (UTC+9, no daylight saving), as the owner's was when
@@ -63,6 +64,11 @@ describe('campus clock in a Seoul browser', () => {
     expect(campusDayInWeek(sundayNight, 'Monday')).toBe('2027-03-08')
     expect(campusDayInWeek(sundayNight, 'Friday')).toBe('2027-03-12')
     expect(addCampusDays('2027-03-12', 3)).toBe('2027-03-15')
+  })
+
+  test('names a campus date, the change day included', () => {
+    expect(formatCampusDay('2027-03-14')).toBe('Sunday, March 14')
+    expect(formatCampusDay('2027-03-15')).toBe('Monday, March 15')
   })
 
   test('answers empty for an invalid instant instead of throwing', () => {

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import Home from './Home'
+import { addCampusDays, campusDay, campusTimeOn, campusWeekday } from '../lib/campusClock'
 
 // Issue #371: with nothing connected, Home still asked the assistant for a
 // Week ahead digest, and the model filled the empty context with invented
@@ -318,9 +319,7 @@ it('points an empty Tasks due card at the Tasks page', async () => {
 // Home expanded classes added by hand for today alone: the week strip showed
 // them on today only, and the next-class board skipped tomorrow's.
 it('counts a class added by hand on the days it meets and shows tomorrow\'s on the next-class board', async () => {
-  const tomorrow = new Date()
-  tomorrow.setDate(tomorrow.getDate() + 1)
-  const day = tomorrow.toLocaleDateString('en-US', { weekday: 'long' })
+  const day = campusWeekday(campusTimeOn(addCampusDays(campusDay(new Date()), 1), '12:00'))
   localStorage.setItem(
     'boilerindy-schedule-overrides-v1-user-1',
     JSON.stringify({
@@ -335,6 +334,36 @@ it('counts a class added by hand on the days it meets and shows tomorrow\'s on t
   const strip = screen.getByRole('list', { name: 'Your next seven days' })
   const labels = Array.from(strip.querySelectorAll('li .sr-only'), (el) => el.textContent ?? '')
   expect(labels.filter((label) => label.includes('1 class'))).toEqual([labels[1]])
+})
+
+// The class board, the free-time line and the week strip read the browser's
+// clock, so from Seoul an 8:30 AM Monday lecture showed as 9:30 PM (10:30 PM
+// before the 2027-03-14 clock change), and on a Sunday night in Indianapolis,
+// already Monday in Seoul, the strip put it on today. They read the campus
+// clock now (lib/campusClock).
+it.each([
+  { week: 'before the clock change', now: '2027-03-08T04:00:00Z', start: '2027-03-08T13:30:00Z', end: '2027-03-08T14:20:00Z', sunday: 'March 7', monday: 'March 8' },
+  { week: 'after the clock change', now: '2027-03-15T03:00:00Z', start: '2027-03-15T12:30:00Z', end: '2027-03-15T13:20:00Z', sunday: 'March 14', monday: 'March 15' },
+])('shows a Monday 8:30 AM class on the campus clock from Seoul, $week', async ({ now, start, end, sunday, monday }) => {
+  vi.stubEnv('TZ', 'Asia/Seoul')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(now))
+  try {
+    expect(new Date(start).getHours()).toBeGreaterThan(12) // the browser reads the lecture as an evening one
+    classes.items = [{ title: 'CS 30200', description: 'Lecture', location: 'SL 008', startTime: start, endTime: end }]
+    renderHome()
+
+    expect(await screen.findByRole('img', { name: 'Monday 8:30 AM' })).toBeInTheDocument()
+    expect(screen.getByText('Monday · 8:30 AM - 9:20 AM')).toBeInTheDocument()
+    expect(screen.getByText('8:30 AM - 9:20 AM')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Now, 11:00 PM. CS 30200 MON 8:30 AM, SL 008.' })).toBeInTheDocument()
+    const strip = screen.getByRole('list', { name: 'Your next seven days' })
+    const labels = Array.from(strip.querySelectorAll('li .sr-only'), (el) => el.textContent ?? '')
+    expect(labels.slice(0, 2)).toEqual([`Sunday, ${sunday}, today: nothing scheduled`, `Monday, ${monday}: 1 class`])
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  }
 })
 
 // Week ahead read only `reply`, so a refused or failed generation left the

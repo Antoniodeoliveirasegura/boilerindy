@@ -46,6 +46,7 @@ import FlapDigit from '../components/FlapDigit'
 import { useUserLocation } from '../hooks/useUserLocation'
 import { mapHrefForRoom } from '../lib/buildingCode'
 import { localIsoDate, startOfWeek } from '../lib/localDate'
+import { addCampusDays, campusDay, campusParts, campusWeekday, formatCampusClock, formatCampusDay } from '../lib/campusClock'
 import { splitCourseCode } from '../lib/courseCode'
 import { dueSoonHours, dueSoonLabel } from '../lib/urgency'
 import { aiCacheKey, readAiCache, writeAiCache } from '../lib/aiInsightCache'
@@ -220,11 +221,10 @@ function getCurrentDate(now: Date) {
   })
 }
 
+/** A class's "9:30 AM - 10:20 AM", on the campus clock (lib/campusClock) like everything about classes here. */
 function formatTimeRange(startTime: string, endTime?: string | null) {
-  const start = new Date(startTime)
-  const end = endTime ? new Date(endTime) : null
-  const startLabel = start.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  const endLabel = end ? end.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+  const startLabel = formatCampusClock(startTime)
+  const endLabel = endTime ? formatCampusClock(endTime) : ''
   return endLabel ? `${startLabel} - ${endLabel}` : startLabel
 }
 
@@ -263,15 +263,20 @@ function shortWeekdayCaps(d: Date) {
   return d.toLocaleDateString(undefined, { weekday: 'short' }).toUpperCase()
 }
 
-/** Split-flap digits for the departures board: 9:30 AM -> [9] : [3][0] AM. */
+/** "MON" on the campus clock, for the class board, the free-time line and the week strip. */
+function campusWeekdayCaps(at: Date | string) {
+  return campusWeekday(at).slice(0, 3).toUpperCase()
+}
+
+/** Split-flap digits for the departures board, on the campus clock: 9:30 AM -> [9] : [3][0] AM. */
 function flapParts(d: Date) {
-  const h = d.getHours()
+  const { hour: h, minute } = campusParts(d)
   const hour12 = h % 12 || 12
   return {
     hour: String(hour12).split(''),
-    minute: String(d.getMinutes()).padStart(2, '0').split(''),
+    minute: String(minute).padStart(2, '0').split(''),
     meridiem: h < 12 ? 'AM' : 'PM',
-    day: shortWeekdayCaps(d),
+    day: campusWeekdayCaps(d),
   }
 }
 
@@ -333,7 +338,7 @@ function deriveScheduleState(items: any[], now: Date) {
     cardMeta = `Next: ${nextClass.title} in ${formatDuration(getMinutesBetween(nextClass.startDate, now))}`
   } else if (currentClass) {
     freeMinutes = 0
-    freeLabel = `In class until ${currentClass.endDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+    freeLabel = `In class until ${formatCampusClock(currentClass.endDate)}`
     statusLabel = `Current class ends in ${formatDuration(getMinutesBetween(currentClass.endDate, now))}`
     cardLabel = 'Current Class'
     cardMeta = 'No later class found'
@@ -342,7 +347,7 @@ function deriveScheduleState(items: any[], now: Date) {
     freeLabel = `Free before ${nextClass.title}`
     statusLabel = `In ${formatDuration(freeMinutes)}`
     cardLabel = isLikelyExamItem(nextClass) ? 'Next Exam' : 'Next Class'
-    cardMeta = `${new Date(nextClass.startTime).toLocaleDateString(undefined, { weekday: 'long' })} · ${formatTimeRange(nextClass.startTime, nextClass.endTime)}`
+    cardMeta = `${campusWeekday(nextClass.startTime)} · ${formatTimeRange(nextClass.startTime, nextClass.endTime)}`
   }
 
   return {
@@ -476,7 +481,8 @@ function buildSuggestions({
   upcomingEvents: any[]
   now: Date
 }) {
-  const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  // Class times only, on the campus clock.
+  const fmtTime = formatCampusClock
   const list: Array<{ icon: string; text: string; time: string; variant: string; sub?: string }> = []
 
   // Currently in class
@@ -1034,22 +1040,15 @@ export default function Home() {
     .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime())
     .slice(0, 5)
 
-  // The week ahead as seven days from today: what lands on each, as short
-  // neutral tags (the full detail goes in each day's aria-label).
+  // The week ahead as seven campus days from today: what lands on each, as
+  // short neutral tags (the full detail goes in each day's aria-label). Campus
+  // days, so a class sits on the day it meets in Indianapolis from any zone.
   const weekDays = useMemo(() => {
-    const first = new Date(now)
-    first.setHours(0, 0, 0, 0)
+    const today = campusDay(now)
     const meetings = homeClasses.filter((c) => c?.startTime && !shouldExcludeFromSchedule(c))
     return Array.from({ length: 7 }, (_, i) => {
-      const day = new Date(first)
-      day.setDate(first.getDate() + i)
-      const nextDay = new Date(day)
-      nextDay.setDate(day.getDate() + 1)
-      const inDay = (iso: string | undefined) => {
-        if (!iso) return false
-        const t = new Date(iso).getTime()
-        return t >= day.getTime() && t < nextDay.getTime()
-      }
+      const key = addCampusDays(today, i)
+      const inDay = (iso: string | undefined) => !!iso && campusDay(iso) === key
       const classCount = meetings.filter((c) => inDay(c.startTime)).length
       const dated = cleanCalendarItems.filter((item) => item?.startTime && inDay(item.startTime))
       const tasks = openTasks.filter((item) => inDay(item.startTime))
@@ -1072,12 +1071,12 @@ export default function Home() {
         exams.length ? `${exams.length} ${quizOnly ? 'quiz' : 'exam'}${exams.length === 1 ? '' : quizOnly ? 'zes' : 's'}` : '',
         eventCount ? `${eventCount} event${eventCount === 1 ? '' : 's'}` : '',
       ].filter(Boolean)
-      const long = day.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+      const long = formatCampusDay(key)
       return {
-        key: localIsoDate(day),
+        key,
         today: i === 0,
-        d: shortWeekdayCaps(day),
-        n: day.getDate(),
+        d: long.slice(0, 3).toUpperCase(),
+        n: Number(key.slice(8)),
         tags: tags.slice(0, 3),
         label: `${long}${i === 0 ? ', today' : ''}: ${parts.length ? parts.join(', ') : 'nothing scheduled'}`,
       }
@@ -1087,14 +1086,15 @@ export default function Home() {
   // Free time drawn as a route line: now, the first deadline that falls before
   // the next class (if any), and the next class as the terminus. Stops sit in
   // proportion to the real times; the middle one is kept clear of the ends so
-  // its labels never collide with theirs.
+  // its labels never collide with theirs. Every label reads the campus clock,
+  // the class's own, so "Now" and the class never mix two zones on one line.
   const freeLine = useMemo(() => {
     const next = scheduleState.nextClass
     if (!next) return null
     const nowMs = now.getTime()
     const startMs = next.startDate.getTime()
     if (startMs <= nowMs) return null
-    const dayTag = (d: Date) => (d.toDateString() === now.toDateString() ? '' : shortWeekdayCaps(d))
+    const dayTag = (d: Date) => (campusDay(d) === campusDay(now) ? '' : campusWeekdayCaps(d))
     const deadline = openTasks
       .filter((item) => {
         const t = new Date(item.startTime).getTime()
@@ -1114,22 +1114,22 @@ export default function Home() {
       mid = {
         left: pct(Math.min(0.58, Math.max(0.22, share))),
         leftNarrow: pct(Math.min(0.5, Math.max(0.26, share))),
-        time: shortTime(due),
+        time: formatCampusClock(due),
         day: dayTag(due),
         name: courseParts(deadline.title).name,
       }
       midLabel = ` ${deadline.title} due ${mid.day ? `${mid.day} ` : ''}${mid.time}.`
     }
     return {
-      nowTime: shortTime(now),
+      nowTime: formatCampusClock(now),
       mid,
       last: {
-        time: shortTime(next.startDate),
+        time: formatCampusClock(next.startDate),
         day: startDay,
         name: nextParts.code || nextParts.name,
         where: next.location || '',
       },
-      label: `Now, ${shortTime(now)}.${midLabel} ${next.title} ${startDay ? `${startDay} ` : ''}${shortTime(next.startDate)}${next.location ? `, ${next.location}` : ''}.`,
+      label: `Now, ${formatCampusClock(now)}.${midLabel} ${next.title} ${startDay ? `${startDay} ` : ''}${formatCampusClock(next.startDate)}${next.location ? `, ${next.location}` : ''}.`,
     }
   }, [scheduleState.nextClass, openTasks, now])
 
@@ -1189,7 +1189,7 @@ export default function Home() {
                 <Icon name={aiOn ? 'sparkles' : 'calendar'} size={18} />
               </span>
               <div>
-                <h2 className="card-title">{aiOn && now.getDay() === 1 ? 'Monday briefing' : 'Week ahead'}</h2>
+                <h2 className="card-title">{aiOn && campusWeekday(now) === 'Monday' ? 'Monday briefing' : 'Week ahead'}</h2>
                 {aiOn && <p className="card-sub">AI · from your linked schedule & calendar</p>}
               </div>
               {aiOn && hasScheduleData && (
@@ -1374,7 +1374,7 @@ export default function Home() {
                 <div
                   className="flaps"
                   role="img"
-                  aria-label={`${start.toLocaleDateString(undefined, { weekday: 'long' })} ${shortTime(start)}`}
+                  aria-label={`${campusWeekday(start)} ${formatCampusClock(start)}`}
                 >
                   {/* Each digit rolls over when the next class changes, and in
                       from a blank tile when the board appears (FlapDigit). */}
@@ -1438,7 +1438,7 @@ export default function Home() {
                   </div>
                   <div>
                     <dt>Day</dt>
-                    <dd>{start.toLocaleDateString(undefined, { weekday: 'long' })}</dd>
+                    <dd>{campusWeekday(start)}</dd>
                   </div>
                 </dl>
               )}
