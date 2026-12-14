@@ -12,7 +12,10 @@
 // src/lib/campus-date.ts), so an event at 5:30 PM in Indianapolis reads
 // 5:30 PM on its own day in any browser. Read in the browser's zone, from
 // Seoul (14 hours ahead) every row from 10 AM on moved to the next day, a
-// 10 AM row read "All day" and an all-day row "2:00 PM".
+// 10 AM row read "All day" and an all-day row "2:00 PM". The clock is
+// lib/campusClock, which the Class Schedule page reads too.
+
+import { campusDay, formatCampusClock } from './campusClock'
 
 /**
  * What the two pages read off a calendar row for its timing and its source.
@@ -36,9 +39,6 @@ type Timed = Pick<CampusEventFields, 'startTime' | 'endTime' | 'allDay'>
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
-const CAMPUS_TIME_ZONE = 'America/Indiana/Indianapolis'
-const CAMPUS_DATE = new Intl.DateTimeFormat('en-US', { timeZone: CAMPUS_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' })
-const CAMPUS_CLOCK = new Intl.DateTimeFormat('en-US', { timeZone: CAMPUS_TIME_ZONE, hour: 'numeric', minute: '2-digit' })
 // A campus day is printed at its noon UTC, which no zone moves off the date.
 const DAY_NAME = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' })
 const WEEKDAY = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short' })
@@ -56,12 +56,6 @@ export function listingLink(item: Pick<CampusEventFields, 'shared' | 'sourceUrl'
 }
 
 // ── The campus clock ────────────────────────────────────────────────────────
-
-/** `YYYY-MM-DD` of an instant in Indianapolis. */
-function campusDay(at: number | Date): string {
-  const part = Object.fromEntries(CAMPUS_DATE.formatToParts(at).map(({ type, value }) => [type, value]))
-  return `${part.year}-${part.month}-${part.day}`
-}
 
 // Midnight in Indianapolis on a campus day: 04:00 UTC under daylight saving
 // time and 05:00 UTC outside it (the clocks change at 2 AM, never at midnight).
@@ -160,7 +154,7 @@ export function startDate(item: Timed): string {
 /** Its start on the campus clock, "5:30 PM", or "All day" for an all-day row or one starting at midnight. */
 export function startClock(item: Timed): string {
   const start = startMs(item)
-  return item.allDay || isCampusMidnight(start) ? 'All day' : CAMPUS_CLOCK.format(start)
+  return item.allDay || isCampusMidnight(start) ? 'All day' : formatCampusClock(start)
 }
 
 /** Campus days from today to the day a row starts: 0 today, 1 tomorrow. */
@@ -177,7 +171,7 @@ export function untilLabel(item: Timed, now: Date = new Date()): string {
   const end = endMs(item)
   const endsAtMidnight = isCampusMidnight(end)
   const lastDay = campusDay(endsAtMidnight ? end - 1 : end)
-  if (lastDay === campusDay(now)) return endsAtMidnight ? 'ends today' : `until ${CAMPUS_CLOCK.format(end)}`
+  if (lastDay === campusDay(now)) return endsAtMidnight ? 'ends today' : `until ${formatCampusClock(end)}`
   return `until ${dayName(lastDay)}`
 }
 

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import Home from './Home'
+import { addCampusDays, campusDay, campusTimeOn, campusWeekday } from '../lib/campusClock'
 
 // Issue #371: with nothing connected, Home still asked the assistant for a
 // Week ahead digest, and the model filled the empty context with invented
@@ -278,14 +279,44 @@ it('shows a week-long event that is the only one left as on now, until its last 
 
 // A feed deadline ends when it starts, and the rows used the event formatter.
 it('shows a deadline as one time, never a zero-length range', async () => {
-  const due = new Date()
-  due.setDate(due.getDate() + 2)
-  due.setHours(23, 59, 0, 0)
-  calendar.items = [{ id: 'hw-6', title: 'ECE 20200 Homework 6', category: 'assignment', startTime: due.toISOString(), endTime: due.toISOString() }]
+  const due = campusTimeOn(addCampusDays(campusDay(new Date()), 2), '23:59')
+  calendar.items = [{ id: 'hw-6', title: 'ECE 20200 Homework 6', category: 'assignment', startTime: due, endTime: due }]
   renderHome()
 
   expect(await within(tasksDueCard()).findByText(/^Due by end of day · /)).toBeInTheDocument()
   expect(within(tasksDueCard()).queryByText(/11:59 PM - 11:59 PM/)).toBeNull()
+})
+
+// The rows read the browser's clock, so from Seoul a Monday 11:59 PM deadline
+// in Indianapolis showed as "TUE", "1:59 PM · Tue" (12:59 PM after the
+// 2027-03-14 clock change), and a 5 PM quiz as Tuesday morning. They read the
+// campus clock now, like the free-time line and the week strip.
+it.each([
+  { week: 'before the clock change', now: '2027-03-06T15:00:00Z', quiz: '2027-03-08T22:00:00Z', hw: '2027-03-09T04:59:00Z', day: 8 },
+  { week: 'after the clock change', now: '2027-03-13T15:00:00Z', quiz: '2027-03-15T21:00:00Z', hw: '2027-03-16T03:59:00Z', day: 15 },
+])('shows Tasks due on the campus clock from Seoul, $week', async ({ now, quiz, hw, day }) => {
+  vi.stubEnv('TZ', 'Asia/Seoul')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(now))
+  try {
+    expect(new Date(hw).getDay()).toBe(2) // the browser reads the Monday deadline as a Tuesday
+    calendar.items = [
+      { id: 'quiz-3', title: 'CS 25100 Quiz 3', category: 'quiz', startTime: quiz, endTime: quiz },
+      { id: 'hw-6', title: 'ECE 20200 Homework 6', category: 'assignment', startTime: hw, endTime: hw },
+    ]
+    renderHome()
+
+    const row = async (name: string) => (await within(tasksDueCard()).findByText(name)).closest('li') as HTMLElement
+    const quizRow = await row('Quiz 3')
+    expect(quizRow.querySelector('.when')?.textContent).toBe(`MON${day}`)
+    expect(quizRow.querySelector('.meta')?.textContent).toBe(`5:00 PM · Mon, Mar ${day}`)
+    const hwRow = await row('Homework 6')
+    expect(hwRow.querySelector('.when')?.textContent).toBe(`MON${day}`)
+    expect(hwRow.querySelector('.meta')?.textContent).toBe(`Due by end of day · Mon, Mar ${day}`)
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  }
 })
 
 // The empty state used to say "Nothing due right now" when the read failed.
@@ -318,9 +349,7 @@ it('points an empty Tasks due card at the Tasks page', async () => {
 // Home expanded classes added by hand for today alone: the week strip showed
 // them on today only, and the next-class board skipped tomorrow's.
 it('counts a class added by hand on the days it meets and shows tomorrow\'s on the next-class board', async () => {
-  const tomorrow = new Date()
-  tomorrow.setDate(tomorrow.getDate() + 1)
-  const day = tomorrow.toLocaleDateString('en-US', { weekday: 'long' })
+  const day = campusWeekday(campusTimeOn(addCampusDays(campusDay(new Date()), 1), '12:00'))
   localStorage.setItem(
     'boilerindy-schedule-overrides-v1-user-1',
     JSON.stringify({
@@ -335,6 +364,36 @@ it('counts a class added by hand on the days it meets and shows tomorrow\'s on t
   const strip = screen.getByRole('list', { name: 'Your next seven days' })
   const labels = Array.from(strip.querySelectorAll('li .sr-only'), (el) => el.textContent ?? '')
   expect(labels.filter((label) => label.includes('1 class'))).toEqual([labels[1]])
+})
+
+// The class board, the free-time line and the week strip read the browser's
+// clock, so from Seoul an 8:30 AM Monday lecture showed as 9:30 PM (10:30 PM
+// before the 2027-03-14 clock change), and on a Sunday night in Indianapolis,
+// already Monday in Seoul, the strip put it on today. They read the campus
+// clock now (lib/campusClock).
+it.each([
+  { week: 'before the clock change', now: '2027-03-08T04:00:00Z', start: '2027-03-08T13:30:00Z', end: '2027-03-08T14:20:00Z', sunday: 'March 7', monday: 'March 8' },
+  { week: 'after the clock change', now: '2027-03-15T03:00:00Z', start: '2027-03-15T12:30:00Z', end: '2027-03-15T13:20:00Z', sunday: 'March 14', monday: 'March 15' },
+])('shows a Monday 8:30 AM class on the campus clock from Seoul, $week', async ({ now, start, end, sunday, monday }) => {
+  vi.stubEnv('TZ', 'Asia/Seoul')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(now))
+  try {
+    expect(new Date(start).getHours()).toBeGreaterThan(12) // the browser reads the lecture as an evening one
+    classes.items = [{ title: 'CS 30200', description: 'Lecture', location: 'SL 008', startTime: start, endTime: end }]
+    renderHome()
+
+    expect(await screen.findByRole('img', { name: 'Monday 8:30 AM' })).toBeInTheDocument()
+    expect(screen.getByText('Monday · 8:30 AM - 9:20 AM')).toBeInTheDocument()
+    expect(screen.getByText('8:30 AM - 9:20 AM')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Now, 11:00 PM. CS 30200 MON 8:30 AM, SL 008.' })).toBeInTheDocument()
+    const strip = screen.getByRole('list', { name: 'Your next seven days' })
+    const labels = Array.from(strip.querySelectorAll('li .sr-only'), (el) => el.textContent ?? '')
+    expect(labels.slice(0, 2)).toEqual([`Sunday, ${sunday}, today: nothing scheduled`, `Monday, ${monday}: 1 class`])
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  }
 })
 
 // Week ahead read only `reply`, so a refused or failed generation left the
@@ -435,6 +494,30 @@ it('previews the current meal, specials first', async () => {
     expect(within(diningCard()).queryByText('Pancakes')).toBeNull()
   } finally {
     vi.useRealTimers()
+  }
+})
+
+// The hours are campus hours, but the needle and the closing alert read the
+// browser's clock: at 8:30 PM in Indianapolis, 9:30 or 10:30 AM in Seoul, the
+// needle sat in the morning and the 9 PM close never came up. They read the
+// campus clock now.
+it.each([
+  { week: 'before the clock change', now: '2027-03-09T01:30:00Z' },
+  { week: 'after the clock change', now: '2027-03-16T00:30:00Z' },
+])('puts the dining needle and closing alert on the campus clock from Seoul, $week', async ({ now }) => {
+  vi.stubEnv('TZ', 'Asia/Seoul')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(now))
+  try {
+    expect(new Date(now).getHours()).toBeLessThan(12) // the browser reads 8:30 PM as a morning
+    serveDining({ ...diningSnapshot({ is_open: true, hours: '7:00 AM - 9:00 PM' }), weekday: 'Monday' })
+    renderHome()
+
+    expect(await screen.findByText('Tower Dining closes in 30 min')).toBeInTheDocument()
+    expect((diningCard().querySelector('[data-dining-now]') as HTMLElement).style.left).toBe('85.4%') // 20:30 of 24:00
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
   }
 })
 
