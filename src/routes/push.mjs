@@ -3,7 +3,7 @@ import { normalizeApnsToken } from '../apnsLiveActivity.mjs'
 import { readCampusAlertCached } from '../campusAlert.mjs'
 import { runCampusAlertPush } from '../campusAlertPush.mjs'
 import { runCronTick } from '../cronTick.mjs'
-import { DB_FEATURES, respondDbError, respondSchemaMissing } from '../dbErrors.mjs'
+import { DB_FEATURES, respondDbError, respondRouteError, respondSchemaMissing } from '../dbErrors.mjs'
 import { isMissingColumnError, runDiningFavoriteAlerts } from '../diningFavoriteAlerts.mjs'
 import { fetchExpoReceipts, parsePushTokenBody, sendExpoPush } from '../expoPush.mjs'
 import {
@@ -306,8 +306,7 @@ export function createPushRouter({
       })
     } catch (error) {
       if (isMissingTableError(error)) return pushNotConfigured(res)
-      console.error('GET /api/push/settings:', error?.message || error)
-      res.status(500).json({ error: { message: 'Could not load notification settings.', status: 500 } })
+      respondRouteError(res, error, { label: 'GET /api/push/settings', fallback: 'Could not load notification settings.' })
     }
   })
 
@@ -353,8 +352,7 @@ export function createPushRouter({
       res.json({ settings: settingsFromRow(row), diningAlertsAvailable, kindsAvailable })
     } catch (error) {
       if (isMissingTableError(error)) return pushNotConfigured(res)
-      console.error('PUT /api/push/settings:', error?.message || error)
-      res.status(500).json({ error: { message: 'Could not save notification settings.', status: 500 } })
+      respondRouteError(res, error, { label: 'PUT /api/push/settings', fallback: 'Could not save notification settings.' })
     }
   })
 
@@ -407,8 +405,7 @@ export function createPushRouter({
       res.status(201).json({ subscription: { id: data.id, createdAt: data.created_at } })
     } catch (error) {
       if (isMissingTableError(error)) return pushNotConfigured(res)
-      console.error('POST /api/push/subscriptions:', error?.message || error)
-      res.status(500).json({ error: { message: 'Could not register this device.', status: 500 } })
+      respondRouteError(res, error, { label: 'POST /api/push/subscriptions', fallback: 'Could not register this device.' })
     }
   })
 
@@ -429,8 +426,7 @@ export function createPushRouter({
       res.json({ removed: (data || []).length > 0 })
     } catch (error) {
       if (isMissingTableError(error)) return pushNotConfigured(res)
-      console.error('DELETE /api/push/subscriptions:', error?.message || error)
-      res.status(500).json({ error: { message: 'Could not remove this device.', status: 500 } })
+      respondRouteError(res, error, { label: 'DELETE /api/push/subscriptions', fallback: 'Could not remove this device.' })
     }
   })
 
@@ -460,8 +456,7 @@ export function createPushRouter({
       if (settingsRes.error) throw settingsRes.error
     } catch (error) {
       if (isMissingTableError(error)) return pushNotConfigured(res)
-      console.error('POST /api/me/push-token:', error?.message || error)
-      return res.status(500).json({ error: { message: 'Could not register this device.', status: 500 } })
+      return respondRouteError(res, error, { label: 'POST /api/me/push-token', fallback: 'Could not register this device.' })
     }
     try {
       const existingRes = await supabase.from('push_devices').select('id, token').eq('user_id', userId)
@@ -506,8 +501,7 @@ export function createPushRouter({
       res.status(201).json({ device: summarizeRegistration(data) })
     } catch (error) {
       if (isMissingTableError(error)) return pushNotConfigured(res, PUSH_DEVICES_SQL_FILE)
-      console.error('POST /api/me/push-token:', error?.message || error)
-      res.status(500).json({ error: { message: 'Could not register this device.', status: 500 } })
+      respondRouteError(res, error, { label: 'POST /api/me/push-token', fallback: 'Could not register this device.' })
     }
   })
 
@@ -528,8 +522,7 @@ export function createPushRouter({
       res.json({ removed: (data || []).length > 0 })
     } catch (error) {
       if (isMissingTableError(error)) return pushNotConfigured(res, PUSH_DEVICES_SQL_FILE)
-      console.error('DELETE /api/me/push-token:', error?.message || error)
-      res.status(500).json({ error: { message: 'Could not remove this device.', status: 500 } })
+      respondRouteError(res, error, { label: 'DELETE /api/me/push-token', fallback: 'Could not remove this device.' })
     }
   })
 
@@ -603,8 +596,7 @@ export function createPushRouter({
       res.json(outcome)
     } catch (error) {
       if (isMissingTableError(error)) return pushNotConfigured(res)
-      console.error('POST /api/push/test:', error?.message || error)
-      res.status(500).json({ error: { message: 'Could not send a test notification.', status: 500 } })
+      respondRouteError(res, error, { label: 'POST /api/push/test', fallback: 'Could not send a test notification.' })
     }
   })
 

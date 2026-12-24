@@ -40,7 +40,7 @@
 import { sendWebPush } from './webPush.mjs'
 import { MAX_DEVICE_STRIKES, buildExpoMessages, sendExpoPush } from './expoPush.mjs'
 import { queryError } from './cronTick.mjs'
-import { DB_FEATURES, logSchemaMissingOnce } from './dbErrors.mjs'
+import { DB_FEATURES, isSchemaMissingError, logSchemaMissingOnce } from './dbErrors.mjs'
 import { isMissingColumnError } from './moderation.mjs'
 import { NOTIFICATION_KINDS, notificationKind } from './notificationKinds.mjs'
 import {
@@ -460,11 +460,16 @@ export function buildTestPayload({ localReminders = false, platform = null } = {
   return { title: 'BoilerIndy notifications are on', body: 'You will get deadline reminders on this device.', ...payload }
 }
 
-/** Supabase reports a missing table as PGRST205 (schema cache) or 42P01. */
+/**
+ * True when a push table (or column) is not in the database yet. The answer is
+ * isSchemaMissingError's (src/dbErrors.mjs), so the ticks and the push routes
+ * agree with every other route: a database that cannot be reached is not a
+ * missing table. This had its own "schema cache" test until 2026-12-24, when
+ * PostgREST's PGRST002 during a short outage read as an unrun migration, and
+ * the fast tick reported not_configured instead of failing into its retry.
+ */
 export function isMissingTableError(error) {
-  if (!error) return false
-  if (error.code === 'PGRST205' || error.code === '42P01') return true
-  return /does not exist|schema cache/i.test(String(error.message || ''))
+  return isSchemaMissingError(error)
 }
 
 // README step 47, for the log line that names it while the column is missing.

@@ -222,6 +222,17 @@ test('reminder copy is short, campus-time, and category aware', () => {
   assert.equal(isMissingTableError({ code: '23505', message: 'duplicate key' }), false)
 })
 
+test('a database that cannot be reached is not a missing table (2026-12-24)', async () => {
+  // PostgREST's answer while Postgres restarts; the message names the schema cache.
+  const unreachable = { code: 'PGRST002', message: 'Could not query the database for the schema cache. Retrying.', details: null, hint: null }
+  assert.equal(isMissingTableError(unreachable), false)
+  const client = makeClient(() => ({ data: null, error: unreachable, status: 503 }))
+  await assert.rejects(
+    () => runDeadlineReminders({ client, keys: { publicKey: 'x' }, now: NOW }),
+    (err) => err.name === 'SupabaseQueryError' && err.code === 'PGRST002' && err.status === 503,
+  )
+})
+
 // Minimal thenable query builder in the shape of supabase-js: every call is
 // recorded, and `respond(op)` supplies the result when the builder is awaited.
 function makeClient(respond) {
