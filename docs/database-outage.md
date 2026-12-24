@@ -172,6 +172,11 @@ calendar feed host) is not one of them.
 - `PGRST002` no longer reads as a missing table, so features answer
   `database_unavailable` instead of `*_schema_missing`, which the app shows as
   "coming soon", and the log no longer tells the operator to run SQL files.
+  The push routes and ticks kept a check of their own that still read it as a
+  missing table, until a short outage on 2026-12-24 at 09:05 UTC; they now
+  share `isSchemaMissingError`.
+- The reminder run and the fast tick retry once after 1.5 s; a tick that fails
+  twice files a warning in Sentry, and the next tick tries again.
 - A boot while the database is down keeps the Postgres session store instead of
   falling back to memory for the life of the process (`src/sessionStore.mjs`).
 - The log gets one line a minute instead of a page per request, and Sentry one

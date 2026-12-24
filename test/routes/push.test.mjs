@@ -1004,6 +1004,76 @@ test('a Supabase 504 in the fast tick, on both attempts, answers 503 and goes to
 
 // ── The in-process ticks (PUSH_TICKS_IN_PROCESS, src/pushTicks.mjs) ─────────
 
+// 2026-12-24, 09:05:29 UTC: the data API answered PGRST002 for a moment, and both
+// halves of the fast tick logged a missing migration and answered 200.
+const UNREACHABLE = { data: null, status: 503, error: { code: 'PGRST002', message: 'Could not query the database for the schema cache. Retrying.', details: null, hint: null } }
+const FAST_TICK_ON = {
+  campusAlertPush: true,
+  readCampusAlert: async () => ({
+    fetchedAt: Date.now(),
+    alert: { id: 'demo-outage', sentAt: new Date().toISOString(), headline: 'Demo alert: This is sample text, not a real emergency', severity: 'Severe', test: false, normal: false },
+  }),
+  sendLiveActivity: async () => ({ ok: true, status: 200 }),
+  readArrivals: async () => null,
+}
+
+test('a database out of reach for one attempt: both halves of the fast tick retry and recover, and no migration is named', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {})
+  t.mock.method(console, 'log', () => {})
+  const reads = { campus_alert_messages: 0, live_activities: 0 }
+  const downOnce = (table, answer) => () => ((reads[table] += 1) === 1 ? UNREACHABLE : answer)
+  const tables = {
+    campus_alert_messages: downOnce('campus_alert_messages', { data: { role: 'new' }, error: null }),
+    live_activities: downOnce('live_activities', { data: [], error: null }),
+  }
+  await withApp({ ...FAST_TICK_ON, tables }, async ({ call, transientWarnings }) => {
+    const res = await call('POST', '/api/internal/push/fast-tick', undefined, CRON_AUTH)
+    assert.equal(res.status, 200)
+    assert.equal(res.body.campusAlerts.seen, true)
+    assert.equal(res.body.liveActivities.ok, true)
+    assert.deepEqual(transientWarnings, [])
+  })
+  assert.deepEqual(reads, { campus_alert_messages: 2, live_activities: 2 })
+  assert.equal(errors.mock.callCount(), 0)
+})
+
+test('a database out of reach on both attempts: every fast tick answers 503 and warns, not only the first', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {})
+  t.mock.method(console, 'log', () => {})
+  const tables = { campus_alert_messages: () => UNREACHABLE, live_activities: () => UNREACHABLE }
+  await withApp({ ...FAST_TICK_ON, tables }, async ({ call, transientWarnings }) => {
+    for (let tick = 1; tick <= 2; tick += 1) {
+      const res = await call('POST', '/api/internal/push/fast-tick', undefined, CRON_AUTH)
+      assert.equal(res.status, 503)
+      assert.equal(transientWarnings.length, tick * 2)
+    }
+    assert.ok(transientWarnings.every(({ error }) => error.code === 'PGRST002'))
+  })
+  assert.equal(errors.mock.callCount(), 0)
+})
+
+test('the push routes answer 503 database_unavailable, not push_not_configured, while the database is out of reach', async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const errors = t.mock.method(console, 'error', () => {})
+  const down = () => UNREACHABLE
+  const requests = [
+    ['GET', '/api/push/settings'],
+    ['PUT', '/api/push/settings', { deadlineReminders: true }],
+    ['POST', '/api/push/subscriptions', { subscription: validSubscription() }],
+    ['DELETE', '/api/push/subscriptions', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' }],
+    ['POST', '/api/me/push-token', { token: PHONE, platform: 'ios' }],
+    ['DELETE', '/api/me/push-token', { token: PHONE }],
+    ['POST', '/api/push/test', {}],
+  ]
+  await withApp({ tables: { push_settings: down, push_subscriptions: down, push_devices: down } }, async ({ call }) => {
+    for (const [method, path, body] of requests) {
+      const res = await call(method, path, body)
+      assert.deepEqual([res.status, res.body.error?.code, res.headers.get('retry-after')], [503, 'database_unavailable', '30'], `${method} ${path}: ${JSON.stringify(res.body)}`)
+    }
+  })
+  assert.equal(errors.mock.callCount(), 0)
+})
+
 test('the in-process runners need no cron token and answer what the routes answer', async () => {
   const tables = { push_settings: () => ({ data: [], error: null }), push_tickets: () => ({ data: [], error: null }) }
   await withApp({ tables, cronSecret: '' }, async ({ call, supabase, ticks }) => {
